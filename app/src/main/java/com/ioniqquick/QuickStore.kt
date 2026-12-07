@@ -219,9 +219,15 @@ class QuickGraph(private val context: Context) {
             .also { repository.takeLastEuropeCommand() } // Hyundai's command records don't track completion here.
 
     /** Climate runs for 10 minutes from when the car is believed to have started it. */
-    suspend fun climateStarted(v: Vehicle) =
-        update { it.copy(climateFinishByVin=it.climateFinishByVin+(v.vin to System.currentTimeMillis()+Policy.CLIMATE_MINUTES*60_000L)) }
-    suspend fun climateStopped(v: Vehicle) = update { it.copy(climateFinishByVin=it.climateFinishByVin-v.vin) }
+    /** [sentAt] is when the start command went out: the car's 10 minutes run from then, not from the check. */
+    suspend fun climateStarted(v: Vehicle, sentAt: Long = System.currentTimeMillis()) {
+        update { it.copy(climateFinishByVin=it.climateFinishByVin+(v.vin to sentAt+Policy.CLIMATE_MINUTES*60_000L)) }
+        ClimateEnd.schedule(context,state.value)
+    }
+    suspend fun climateStopped(v: Vehicle) {
+        update { it.copy(climateFinishByVin=it.climateFinishByVin-v.vin) }
+        ClimateEnd.schedule(context,state.value)
+    }
 
     /** What a command in flight is doing, for the climate card, charging tab and tile; null when idle. */
     val progress = MutableStateFlow<Progress?>(null)
@@ -256,6 +262,7 @@ class QuickGraph(private val context: Context) {
     suspend fun command(action: String) {
         val s=state.value; val v=s.vehicle ?: return
         progress.value=Progress.Sending; ClimateTile.update(context)
+        val sentAt=System.currentTimeMillis()
         val result=try { when(action) {
             "start" -> start(v,s.climate)
             "stop" -> repository.stopClimate(v.vin,true,v.regId,v.generation,v.brandIndicator)
@@ -278,13 +285,13 @@ class QuickGraph(private val context: Context) {
         if(!state.value.loggedIn) return
         when {
             shown==true -> {
-                if(action=="start") climateStarted(v)
+                if(action=="start") climateStarted(v,sentAt)
                 if(action=="stop") climateStopped(v)
                 event(words.done)
             }
             data==null -> {
                 // Couldn't read the car: keep the best belief that the command worked.
-                if(action=="start") climateStarted(v)
+                if(action=="start") climateStarted(v,sentAt)
                 if(action=="stop") climateStopped(v)
                 event("${words.sent}, but the car couldn't be checked after $CHECK_RETRIES retries ($lastFailure). Refresh later to confirm.")
             }
@@ -293,7 +300,7 @@ class QuickGraph(private val context: Context) {
                 event("${words.notShown} after $CHECK_RETRIES retries")
             }
             else -> {
-                if(action=="start") climateStarted(v)
+                if(action=="start") climateStarted(v,sentAt)
                 if(action=="stop") climateStopped(v)
                 event("${words.sent}; the car didn't report ${words.what}. Refresh later to confirm.")
             }

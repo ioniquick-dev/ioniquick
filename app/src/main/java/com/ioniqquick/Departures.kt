@@ -74,7 +74,7 @@ class RestoreReceiver : BroadcastReceiver() {
                 "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED")) return
         val pending=goAsync()
         context.graph.scope.launch {
-            try { context.graph.ready.await(); Departures.reschedule(context,context.graph.state.value) }
+            try { context.graph.ready.await(); Departures.reschedule(context,context.graph.state.value); ClimateEnd.schedule(context,context.graph.state.value) }
             finally { pending.finish() }
         }
     }
@@ -150,6 +150,7 @@ class DepartureService : Service() {
             finish(g,"Skipped: departure changed or disabled"); return
         }
         g.progress.value=Progress.Sending
+        val sentAt=System.currentTimeMillis()
         val result=try { g.start(v,climate) } finally { g.progress.value=null }
         if(result !is Result.Success) {
             if(result is Result.Error) g.noteFailure(result)
@@ -157,7 +158,7 @@ class DepartureService : Service() {
         }
         // Same live check as a manual start: up to three readings of the car, then stop.
         val (data, shown)=g.checkWithCar(v) { if(it.climateReported) it.airCtrlOn else null }
-        if(shown==false) g.climateStopped(v) else g.climateStarted(v)
+        if(shown==false) g.climateStopped(v) else g.climateStarted(v,sentAt)
         finish(g,when {
             shown==true -> "Scheduled climate is on"
             shown==false -> "Scheduled climate: the car still reports climate off after $CHECK_RETRIES checks; no automatic restart"
@@ -167,4 +168,59 @@ class DepartureService : Service() {
     }
     private suspend fun finish(g: QuickGraph,text: String) { g.event(text); Departures.notify(this,text) }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
+}
+
+/**
+ * "Time to leave" when climate finishes, however it was started (app, tile or departure).
+ * One alarm at the earliest expected finish. Whether to notify is decided when it fires,
+ * from the saved state, so climate stopped early or found off by a reading never notifies.
+ */
+object ClimateEnd {
+    private const val CHANNEL="climate_finished"
+    private const val GRACE=90_000L
+    private fun pending(context: Context): PendingIntent = PendingIntent.getBroadcast(context,2,
+        Intent(context,ClimateEndReceiver::class.java).setAction("com.ioniqquick.CLIMATE_END"),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    fun schedule(context: Context,s: QuickState) {
+        val alarms=context.getSystemService(AlarmManager::class.java)
+        alarms.cancel(pending(context))
+        if(!s.loggedIn) return
+        val at=s.climateFinishByVin.values.filter { it>System.currentTimeMillis() }.minOrNull() ?: return
+        try {
+            if(Departures.allowed(context)) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pending(context))
+            else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pending(context))
+        } catch (_: SecurityException) { }
+    }
+    /** The notification text if climate is due to finish about now, or null if nothing should be posted. */
+    fun message(s: QuickState,now: Long): String? {
+        val vin=s.climateFinishByVin.entries.firstOrNull { kotlin.math.abs(it.value-now)<=GRACE }?.key ?: return null
+        val departure=s.departures.firstOrNull { it.vehicleVin==vin && it.lastClaim>0 && kotlin.math.abs(it.lastClaim-now)<=10*60_000L }
+        val prefix=departure?.let { "${it.name} ${"%02d:%02d".format(it.minute/60,it.minute%60)}: " } ?: ""
+        return prefix+"climate has finished and the cabin is ready.".replaceFirstChar { if(prefix.isEmpty()) it.uppercaseChar() else it }
+    }
+    fun notify(context: Context,text: String) {
+        val manager=context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL,"Climate finished",NotificationManager.IMPORTANCE_HIGH))
+        val open=PendingIntent.getActivity(context,0,Intent(context,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n=NotificationCompat.Builder(context,CHANNEL).setSmallIcon(R.drawable.ic_tile)
+            .setContentTitle("Time to leave").setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(30*60_000L).build()
+        try { manager.notify(9,n) } catch (_: SecurityException) { }
+    }
+}
+
+class ClimateEndReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context,intent: Intent) {
+        if(intent.action!="com.ioniqquick.CLIMATE_END") return
+        val pending=goAsync()
+        context.graph.scope.launch {
+            try {
+                val g=context.graph
+                g.ready.await()
+                val now=System.currentTimeMillis()
+                ClimateEnd.message(g.state.value,now)?.let { ClimateEnd.notify(context,it) }
+                ClimateEnd.schedule(context,g.state.value) // another car's climate may finish later
+            } finally { pending.finish() }
+        }
+    }
 }
