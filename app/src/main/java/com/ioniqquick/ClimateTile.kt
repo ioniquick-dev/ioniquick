@@ -26,8 +26,8 @@ class ClimateTile : TileService() {
         listening?.cancel()
         listening = g.scope.launch {
             g.ready.await()
-            combine(g.state, g.busy, g.checking) { s, busy, waiting -> Triple(s, busy, waiting) }.collect { (s, busy, waiting) ->
-                withContext(Dispatchers.Main) { render(s, busy, waiting) }
+            combine(g.state, g.busy, g.progress) { s, busy, progress -> Triple(s, busy, progress) }.collect { (s, busy, progress) ->
+                withContext(Dispatchers.Main) { render(s, busy, progress) }
             }
         }
     }
@@ -49,7 +49,7 @@ class ClimateTile : TileService() {
         }
     }
 
-    private fun render(s: QuickState, busy: Boolean, waiting: Boolean) {
+    private fun render(s: QuickState, busy: Boolean, progress: Progress?) {
         val tile = qsTile ?: return
         val now = System.currentTimeMillis()
         val inUse = s.carInUse(now)
@@ -63,8 +63,8 @@ class ClimateTile : TileService() {
         val subtitle = when {
             !s.loggedIn -> "Sign in first"
             inUse -> "Car in use"
-            waiting -> graph.checkRetry.value.let { if (it == 0) "Checking…" else "Retry $it of $CHECK_RETRIES…" }
-            busy -> "Sending…"
+            progress != null -> progress.short
+            busy -> "Working…"
             running -> s.climateFinish(now)?.let { "On until " + Instant.ofEpochMilli(it)
                 .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")) } ?: "On"
             else -> "${fmt(s.climate.temperature)}°C"

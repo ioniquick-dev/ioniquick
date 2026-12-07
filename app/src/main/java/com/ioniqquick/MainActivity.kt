@@ -164,7 +164,8 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
         }
         TextButton(onClick = { g.launch {
             val v = state.value.vehicle ?: return@launch
-            val ok = refresh(v, true) != null
+            progress.value = Progress.Reading(0)
+            val ok = try { refresh(v, true) != null } finally { progress.value = null }
             if (ok) event("Status updated from the car")
             else if (state.value.loggedIn) event("Couldn't reach the car ($lastFailure)")
         } }, enabled = !busy && s.vehicle != null) { Text("Refresh") }
@@ -192,8 +193,7 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
     val inUse = s.carInUse(now)
     val running = !inUse && s.climateRunning(now)
     val finish = s.climateFinish(now)
-    val waiting by g.checking.collectAsState()
-    val retry by g.checkRetry.collectAsState()
+    val progress by g.progress.collectAsState()
     Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(when {
@@ -203,17 +203,15 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
                 else -> "Climate off · runs ${Policy.CLIMATE_MINUTES} minutes"
             }, fontSize = 16.sp, color = if (running) mint else muted, fontWeight = FontWeight.Medium)
             Button(onClick = { g.launch { command(if (running) "stop" else "start") } },
-                enabled = !busy && !waiting && !inUse && s.vehicle != null,
+                enabled = !busy && progress == null && !inUse && s.vehicle != null,
                 shape = RoundedCornerShape(20.dp),
                 colors = if (running) ButtonDefaults.buttonColors(containerColor = panelHi, contentColor = mint) else ButtonDefaults.buttonColors(),
                 modifier = Modifier.fillMaxWidth().height(76.dp)) {
-                Text(when { waiting -> checkingLabel(retry); busy -> "Sending…"; inUse -> "Car in use"; running -> "Stop climate"; else -> "Start climate" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(when { progress != null -> progress!!.short; busy -> "Working…"; inUse -> "Car in use"; running -> "Stop climate"; else -> "Start climate" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(message, color = muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                // No separate Stop link: one button, one state. The main button turns to
-                // "Stop climate" whenever the app believes climate is on.
-            }
+            // No separate Stop link: one button, one state. The main button turns to
+            // "Stop climate" whenever the app believes climate is on.
+            StatusLine(g, message)
             HorizontalDivider(color = panelHi)
             ClimateControls(s.climate) { c -> g.scope.launch { g.update { it.copy(climate = c) } } }
         }
@@ -246,6 +244,16 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
 }
 
 @Composable private fun NextDeparture(s: QuickState, now: Long, onOpen: () -> Unit, onConfirmDrive: () -> Unit) {
+    underway(s, now)?.let { (d, o) ->
+        Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Departure under way", color = muted, fontSize = 13.sp)
+                Text("${dayLabel(o.readyAt, now)} ${hm(o.readyAt)} · ${d.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(underwayText(s, o, now), color = mint, fontSize = 14.sp)
+            }
+        }
+        return
+    }
     val next = s.departures.mapNotNull { d -> Policy.next(d, now)?.let { d to it } }.minByOrNull { it.second.readyAt }
     if (next == null || s.paused) {
         TextButton(onClick = onOpen) { Text(if (s.paused && s.departures.isNotEmpty()) "Departures are paused" else "Plan a departure") }
@@ -302,6 +310,13 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
     if (!alarmAllowed) Banner("Alarms are off, so departures can't run.", "Allow") {
         if (Build.VERSION.SDK_INT >= 31) context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
     }
+    // Whether all notifications or just the Departures category is off, results would be hidden silently.
+    val resultsHidden = remember(resumeTick) { s.departures.isNotEmpty() && !Departures.resultsVisible(context) }
+    if (resultsHidden) Banner("Departure notifications are off, so you won't hear when scheduled climate starts.", "Turn on") {
+        val allOff = !androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        context.startActivity(if (allOff) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName) else Departures.resultsSettings(context))
+    }
     if (s.departures.isEmpty()) {
         Text("Pick a ready-by time and the car will be warm when you leave. Before each start the app checks the battery " +
             "and, for repeating departures, that the car has been driven recently.", color = muted)
@@ -311,7 +326,7 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
         g.update { it.copy(paused = value) }; Departures.reschedule(context, g.state.value)
     } }
     s.departures.map { it to Policy.next(it, now) }
-        .sortedWith(compareBy({ it.second == null }, { it.second?.readyAt ?: 0L }, { it.first.minute }))
+        .sortedWith(compareBy({ s.paused || Policy.underway(it.first, now) == null }, { it.second == null },{ it.second?.readyAt ?: 0L }, { it.first.minute }))
         .forEach { (d, next) -> key(d.id) {
             val active = d.enabled && next != null && !s.paused
             Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth().clickable { onEdit(d) }) {
@@ -324,7 +339,9 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
                         Switch(checked = d.enabled, onCheckedChange = { value -> g.scope.launch { g.saveDeparture(d.copy(enabled = value)) } })
                     }
                     val skipping = d.skipReadyAt > now
+                    val current = if (s.paused) null else Policy.underway(d, now)
                     Text(when {
+                        current != null -> "Now · " + underwayText(s, current, now)
                         !d.enabled -> "Off"
                         next == null -> "No upcoming time"
                         skipping -> "Skipping ${dayLabel(d.skipReadyAt, now)} · then ${dayLabel(next.readyAt, now)}"
@@ -456,12 +473,12 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
                 Button(onClick = { g.launch { command("charge") } }, enabled = !busy && s.vehicle != null, modifier = Modifier.weight(1f)) { Text("Start", maxLines = 1) }
                 OutlinedButton(onClick = { g.launch { command("stopcharge") } }, enabled = !busy && s.vehicle != null, modifier = Modifier.weight(1f)) { Text("Stop") }
             }
+            StatusLine(g, g.message.collectAsState().value)
         }
     }
     val known = s.chargeLimits()
     val unconfirmed = s.limitsUnconfirmed()
-    val checking by g.checking.collectAsState()
-    val retry by g.checkRetry.collectAsState()
+    val progress by g.progress.collectAsState()
     var ac by remember(known) { mutableIntStateOf(known?.ac ?: 80) }
     var dc by remember(known) { mutableIntStateOf(known?.dc ?: 80) }
     Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
@@ -472,7 +489,7 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
             LimitRow("Rapid (DC)", dc, known?.dc, unconfirmed) { dc = it }
             val changed = known == null || ac != known.ac || dc != known.dc
             Button(onClick = { g.launch { targets(ac, dc) } }, enabled = !busy && s.vehicle != null && changed, modifier = Modifier.fillMaxWidth()) {
-                Text(when { checking -> checkingLabel(retry); changed -> "Send limits to car"; unconfirmed -> "Sent · not yet confirmed"; else -> "Limits match the car" })
+                Text(when { progress != null -> progress!!.short; changed -> "Send limits to car"; unconfirmed -> "Sent · not yet confirmed"; else -> "Limits match the car" })
             }
         }
     }
@@ -550,8 +567,12 @@ private class Toggleable(val label: String, val on: Boolean, val enabled: Boolea
     }
     val notificationsOk = remember(resumeTick) { Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED }
-    if (!notificationsOk) Banner("Notifications are off, so you won't hear about skipped departures.", "Allow") {
+    val resultsOk = remember(resumeTick) { Departures.resultsVisible(context) }
+    if (!notificationsOk) Banner("Notifications are off, so you won't hear how departures went.", "Allow") {
         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
+    } else if (!resultsOk) Banner("Departure notifications are turned off, so you won't hear when scheduled climate starts or is skipped. " +
+        "The \"Departure precheck\" one can stay off.", "Turn on") {
+        context.startActivity(Departures.resultsSettings(context))
     }
     var howOpen by remember { mutableStateOf(false) }
     Section("How it works") {
@@ -679,7 +700,23 @@ private fun schedule(d: Departure): String = when {
     else -> d.days.sorted().joinToString(" ") { DayOfWeek.of(it).getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault()) }
 }
 
-private fun zoned(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+/** A departure claimed by the departure service and not yet at its ready-by time. */
+private fun underway(s: QuickState, now: Long): Pair<Departure, Occurrence>? =
+    if (s.paused) null else s.departures.mapNotNull { d -> Policy.underway(d, now)?.let { d to it } }.minByOrNull { it.second.readyAt }
+
+/** What a departure under way is doing, from local state only. */
+private fun underwayText(s: QuickState, o: Occurrence, now: Long): String {
+    val outcome = s.events.firstOrNull { it.at >= o.checkAt && (it.text.startsWith("Skipped") ||
+        it.text.startsWith("Scheduled") || it.text.startsWith("Departure")) }?.text
+    return when {
+        s.climateRunning(now) -> "Climate on · ready by ${hm(o.readyAt)}"
+        outcome != null -> outcome
+        now < o.startAt -> "Checking the car · climate starts at ${hm(o.startAt)}"
+        else -> "Starting climate…"
+    }
+}
+
+private fun zoned(at: Long) =Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
 private fun hm(at: Long) = zoned(at).format(DateTimeFormatter.ofPattern("HH:mm"))
 private fun clock(minute: Int) = "%02d:%02d".format(minute / 60, minute % 60)
 private fun whenAt(at: Long): String = zoned(at).format(DateTimeFormatter.ofPattern("EEE d MMM, HH:mm"))
@@ -714,4 +751,18 @@ private fun export(context: android.content.Context, events: List<Event>) {
         .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Export diagnostics"))
 }
 
-private fun checkingLabel(retry: Int) = if (retry == 0) "Checking with the car…" else "Retry $retry of $CHECK_RETRIES…"
+/**
+ * The line under a command button: live progress while a command or reading is in flight
+ * (counting down the waits), otherwise this session's latest result with its time.
+ */
+@Composable private fun StatusLine(g: QuickGraph, message: String) {
+    val progress by g.progress.collectAsState()
+    val at by g.messageAt.collectAsState()
+    var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(progress) {
+        tick = System.currentTimeMillis()
+        while (progress is Progress.Waiting) { delay(250); tick = System.currentTimeMillis() }
+    }
+    val text = progress?.text(tick) ?: message.takeIf { it.isNotEmpty() }?.let { if (at > 0) "$it · ${hm(at)}" else it }
+    if (text != null) Text(text, color = if (progress != null) mint else muted, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
+}

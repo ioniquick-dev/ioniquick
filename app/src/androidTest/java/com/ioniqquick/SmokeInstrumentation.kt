@@ -35,10 +35,11 @@ class SmokeInstrumentation : Instrumentation() {
                 val ready=Instant.now().truncatedTo(ChronoUnit.MINUTES).plus(13,ChronoUnit.MINUTES) /* fixed 10-minute climate + 2-minute check lead */.atZone(ZoneId.systemDefault())
                 val d=Departure(name="Emulator integration test",date=ready.toLocalDate().toString(),minute=ready.hour*60+ready.minute,
                     climate=Climate(23.0,1),vehicleVin=g.state.value.selected)
+                val since=System.currentTimeMillis() // Earlier runs leave their own results in the log.
                 g.saveDeparture(d)
                 sendStatus(1,Bundle().apply {putString("stage","Waiting for real AlarmManager departure in demo mode")})
                 withTimeout(230_000) {
-                    while(g.state.value.events.none { it.text=="Scheduled climate is on" }) {
+                    while(g.state.value.events.none { it.at>=since && it.text=="Scheduled climate is on" }) {
                         delay(1000)
                         val fail=g.state.value.events.firstOrNull { it.at>System.currentTimeMillis()-1000 && (it.text.startsWith("Skipped:") || it.text.startsWith("Departure interrupted")) }
                         check(fail==null) {fail?.text.orEmpty()}
@@ -46,7 +47,8 @@ class SmokeInstrumentation : Instrumentation() {
                 }
                 check(g.state.value.departures.first {it.id==d.id}.lastClaim>0) { "Occurrence not claimed" }
                 check(Policy.next(g.state.value.departures.first {it.id==d.id},System.currentTimeMillis())==null) {"Duplicate occurrence eligible"}
-                check(g.state.value.events.count {it.text=="Scheduled climate is on"}==1) {"Duplicate start"}
+                check(Policy.underway(g.state.value.departures.first {it.id==d.id},System.currentTimeMillis())?.readyAt==ready.toInstant().toEpochMilli()) {"Claimed departure not shown as under way"}
+                check(g.state.value.events.count {it.at>=since && it.text=="Scheduled climate is on"}==1) {"Duplicate start"}
                 g.command("stop")
                 g.removeDeparture(d.id)
                 results.putString("result","PASS: demo start/stop, charge limits, encrypted restore, actual alarm/service departure, duplicate prevention")

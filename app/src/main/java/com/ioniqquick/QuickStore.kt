@@ -70,6 +70,36 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
 }
 
 const val CHECK_RETRIES = 3
+
+/** Stages of a command in flight. Shown live; only the outcome goes in the activity log. */
+sealed interface Progress {
+    /** Sending the command to Hyundai. */
+    data object Sending : Progress
+    /** Waiting before reading the car; [retry] 0 is the first reading, [busy] if the last reading was refused. */
+    data class Waiting(val until: Long, val retry: Int, val busy: Boolean) : Progress
+    /** Reading the car now. */
+    data class Reading(val retry: Int) : Progress
+
+    /** Full line for the climate card and charging tab, with a countdown while waiting. */
+    fun text(now: Long): String = when (this) {
+        Sending -> "Sending to the car…"
+        is Waiting -> {
+            val secs = ((until - now + 999) / 1000).coerceAtLeast(0)
+            when {
+                retry == 0 -> "Sent · reading the car in $secs s…"
+                busy -> "Car busy · retry $retry of $CHECK_RETRIES in $secs s…"
+                else -> "No change yet · retry $retry of $CHECK_RETRIES in $secs s…"
+            }
+        }
+        is Reading -> if (retry == 0) "Reading the car…" else "Reading the car · retry $retry of $CHECK_RETRIES…"
+    }
+    /** Short label for buttons and the Quick Settings tile. */
+    val short: String get() = when (this) {
+        Sending -> "Sending…"
+        is Waiting -> if (retry == 0) "Sent · waiting…" else "Retry $retry of $CHECK_RETRIES…"
+        is Reading -> "Reading the car…"
+    }
+}
 private const val RETRY_GAP_MS = 5_000L
 
 class QuickGraph(private val context: Context) {
@@ -84,13 +114,16 @@ class QuickGraph(private val context: Context) {
     val state = _state.asStateFlow()
     val busy = MutableStateFlow(false)
     val loaded = MutableStateFlow(false)
-    val message = MutableStateFlow("Ready")
+    val message = MutableStateFlow("")
+    /** When [message] was set, so the card can say when a result came in. */
+    val messageAt = MutableStateFlow(0L)
     val ready = scope.async {
         try {
             val raw = context.dataStore.data.first()[key]
             _state.value = raw?.let { gson.fromJson(it,QuickState::class.java) } ?: QuickState()
             _state.value = _state.value.copy(loggedIn=preferences.isLoggedIn.first())
-            message.value = _state.value.events.firstOrNull()?.text ?: "Ready"
+            // The line under the climate button is for this session's results only; older ones are in Activity.
+            message.value = ""
             Departures.reschedule(context,_state.value)
         } catch (_: Exception) { message.value="Saved data could not be opened. Sign in again." }
         finally { loaded.value=true }
@@ -100,9 +133,10 @@ class QuickGraph(private val context: Context) {
         context.dataStore.edit { it[key] = gson.toJson(next) }
         _state.value = next
     }
-    suspend fun event(text: String) {
+    /** Logs [text]; with [show], also makes it the line under the climate button. */
+    suspend fun event(text: String, show: Boolean = true) {
         // Callers pass fixed operational messages only, never raw backend responses.
-        message.value=text
+        if(show) { message.value=text; messageAt.value=System.currentTimeMillis() }
         update { it.copy(events=(listOf(Event(System.currentTimeMillis(),text))+it.events).take(150)) }
     }
     fun launch(block: suspend QuickGraph.()->Unit) {
@@ -189,10 +223,8 @@ class QuickGraph(private val context: Context) {
         update { it.copy(climateFinishByVin=it.climateFinishByVin+(v.vin to System.currentTimeMillis()+Policy.CLIMATE_MINUTES*60_000L)) }
     suspend fun climateStopped(v: Vehicle) = update { it.copy(climateFinishByVin=it.climateFinishByVin-v.vin) }
 
-    /** True while the app is reading the car to confirm a command it just sent. */
-    val checking = MutableStateFlow(false)
-    /** 0 during the first check, then 1..[CHECK_RETRIES] while retrying. */
-    val checkRetry = MutableStateFlow(0)
+    /** What a command in flight is doing, for the climate card, charging tab and tile; null when idle. */
+    val progress = MutableStateFlow<Progress?>(null)
 
     /**
      * Hyundai's saved status lags behind the car, so after a command read the car itself.
@@ -201,27 +233,30 @@ class QuickGraph(private val context: Context) {
      * Returns the last successful reading (null if none) and whether it shows the change.
      */
     suspend fun checkWithCar(v: Vehicle, shows: (VehicleStatusData) -> Boolean?): Pair<VehicleStatusData?, Boolean?> {
-        checking.value=true
-        checkRetry.value=0
-        ClimateTile.update(context)
         try {
             var last: VehicleStatusData?=null
             var verdict: Boolean?=null
+            var busyLast=false
             for(attempt in 0..CHECK_RETRIES) {
-                checkRetry.value=attempt
-                if(attempt>0) ClimateTile.update(context)
-                delay(if(attempt==0) state.value.checkDelaySeconds.coerceIn(3, 30)*1000L else RETRY_GAP_MS)
+                val wait=if(attempt==0) state.value.checkDelaySeconds.coerceIn(3, 30)*1000L else RETRY_GAP_MS
+                progress.value=Progress.Waiting(System.currentTimeMillis()+wait,attempt,busyLast)
+                ClimateTile.update(context)
+                delay(wait)
+                progress.value=Progress.Reading(attempt)
+                ClimateTile.update(context)
                 val data=refresh(v,true)
                 if(!state.value.loggedIn) return last to verdict
+                busyLast=data==null
                 if(data!=null) { last=data; verdict=shows(data); if(verdict==true) return last to verdict }
             }
             return last to verdict
-        } finally { checking.value=false; checkRetry.value=0; ClimateTile.update(context) }
+        } finally { progress.value=null; ClimateTile.update(context) }
     }
 
     suspend fun command(action: String) {
         val s=state.value; val v=s.vehicle ?: return
-        val result=when(action) {
+        progress.value=Progress.Sending; ClimateTile.update(context)
+        val result=try { when(action) {
             "start" -> start(v,s.climate)
             "stop" -> repository.stopClimate(v.vin,true,v.regId,v.generation,v.brandIndicator)
             "lock" -> repository.lockDoors(v.vin,v.regId,v.generation,v.brandIndicator)
@@ -229,7 +264,7 @@ class QuickGraph(private val context: Context) {
             "charge" -> repository.startCharging(v.vin,v.regId,v.generation,v.brandIndicator,v.vehicleIdentifier)
             "stopcharge" -> repository.stopCharging(v.vin,v.regId,v.generation,v.brandIndicator,v.vehicleIdentifier)
             else -> return
-        }
+        } } finally { progress.value=null }
         repository.takeLastEuropeCommand()
         if(result !is Result.Success) {
             if (result is Result.Error) noteFailure(result)
@@ -238,7 +273,7 @@ class QuickGraph(private val context: Context) {
             return
         }
         val words=CommandWords.of(action)
-        event("${words.sent} · checking with the car…")
+        event(words.sent, show=false)
         val (data, shown)=checkWithCar(v) { words.shows(it) }
         if(!state.value.loggedIn) return
         when {
@@ -267,7 +302,8 @@ class QuickGraph(private val context: Context) {
     }
     suspend fun targets(ac: Int,dc: Int) {
         val v=state.value.vehicle ?: return
-        val result=repository.setChargeTarget(v.vin,ac,dc,v.regId,v.generation,v.brandIndicator)
+        progress.value=Progress.Sending
+        val result=try { repository.setChargeTarget(v.vin,ac,dc,v.regId,v.generation,v.brandIndicator) } finally { progress.value=null }
         repository.takeLastEuropeCommand()
         if(result !is Result.Success) {
             if(result is Result.Error) noteFailure(result)
@@ -277,7 +313,7 @@ class QuickGraph(private val context: Context) {
         // Remember what Hyundai accepted, in case later saved statuses omit or lag the limits.
         update { it.copy(chargeLimitsByVin=it.chargeLimitsByVin+(v.vin to ChargeLimits(ac,dc)),
             sentLimitsByVin=it.sentLimitsByVin+(v.vin to SentLimits(ac,dc,System.currentTimeMillis()))) }
-        event("Charge limits sent · checking with the car…")
+        event("Charge limits sent", show=false)
         val (data, shown)=checkWithCar(v) { d ->
             val carAc=d.evStatus?.acChargeTarget; val carDc=d.evStatus?.dcChargeTarget
             if(carAc==null || carDc==null) null else carAc==ac && carDc==dc
@@ -294,7 +330,7 @@ class QuickGraph(private val context: Context) {
     suspend fun saveDeparture(d: Departure) {
         update { s -> s.copy(departures=s.departures.filterNot { it.id==d.id }+d) }
         Departures.reschedule(context,state.value)
-        event("Departure saved")
+        event("Departure saved", show=false)
     }
     suspend fun removeDeparture(id: String) {
         update { it.copy(departures=it.departures.filterNot { d->d.id==id }) }

@@ -47,17 +47,26 @@ object Policy {
     const val CLIMATE_MINUTES = 10
     private const val CLIMATE_MS = CLIMATE_MINUTES * 60_000L
     val chargeLimits = listOf(50, 60, 70, 80, 90, 100)
-    fun next(d: Departure, now: Long, zone: ZoneId = ZoneId.systemDefault()): Occurrence? {
-        if (!d.enabled || d.minute !in 0..1439) return null
+    private fun occurrences(d: Departure, now: Long, zone: ZoneId): List<Occurrence> {
+        if (d.minute !in 0..1439) return emptyList()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val dates = if (d.days.isEmpty()) listOf(runCatching { LocalDate.parse(d.date) }.getOrNull() ?: return null)
+        val dates = if (d.days.isEmpty()) listOfNotNull(runCatching { LocalDate.parse(d.date) }.getOrNull())
             else (0L..8L).map { today.plusDays(it) }.filter { it.dayOfWeek.value in d.days }
         return dates.map { date ->
             // java.time resolves spring gaps forward and chooses the first autumn offset.
             val ready = date.atTime(d.minute / 60, d.minute % 60).atZone(zone).toInstant().toEpochMilli()
             Occurrence(ready, ready - CLIMATE_MS - CHECK_LEAD, ready - CLIMATE_MS)
-        }.firstOrNull { it.checkAt > now && it.readyAt != d.skipReadyAt && it.readyAt > d.lastClaim }
+        }
     }
+    fun next(d: Departure, now: Long, zone: ZoneId = ZoneId.systemDefault()): Occurrence? =
+        if (!d.enabled) null
+        else occurrences(d, now, zone).firstOrNull { it.checkAt > now && it.readyAt != d.skipReadyAt && it.readyAt > d.lastClaim }
+    /**
+     * The occurrence being run right now: the departure service has claimed it (its check has started)
+     * and its ready-by time hasn't passed. Only a claim counts, so a missed alarm never shows as under way.
+     */
+    fun underway(d: Departure, now: Long, zone: ZoneId = ZoneId.systemDefault()): Occurrence? =
+        occurrences(d, now, zone).firstOrNull { it.readyAt == d.lastClaim && it.checkAt <= now && now < it.readyAt }
     fun observe(old: DriveEvidence, mileage: Int, now: Long): DriveEvidence {
         if (mileage <= 0 || now <= old.observedAt) return old
         // Movement occurred sometime AFTER the previous observation, not necessarily now.

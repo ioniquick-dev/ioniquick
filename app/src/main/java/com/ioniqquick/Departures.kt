@@ -42,6 +42,22 @@ object Departures {
         } else builder.setAutoCancel(true)
         return builder.build()
     }
+    /**
+     * Whether departure results can actually be seen. The precheck has its own channel,
+     * so it can be turned off without hiding results; this catches the results channel itself being off.
+     */
+    fun resultsVisible(context: Context): Boolean {
+        val manager=context.getSystemService(NotificationManager::class.java)
+        // Create the channel first, so the settings screen for it exists even before the first result.
+        val channel=manager.getNotificationChannel(RESULT_CHANNEL)
+            ?: NotificationChannel(RESULT_CHANNEL,"Departures",NotificationManager.IMPORTANCE_DEFAULT).also { manager.createNotificationChannel(it) }
+        return manager.areNotificationsEnabled() && channel.importance!=NotificationManager.IMPORTANCE_NONE
+    }
+    /** Opens the system screen for the departure results channel. */
+    fun resultsSettings(context: Context): Intent =
+        Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)
+            .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,RESULT_CHANNEL)
     fun precheckNotification(context: Context): Notification =
         notification(context,"Preparing scheduled departure",precheck=true)
 
@@ -133,7 +149,8 @@ class DepartureService : Service() {
         if(g.state.value.paused || latest==null || !latest.enabled || latest.copy(lastClaim=d.lastClaim)!=d) {
             finish(g,"Skipped: departure changed or disabled"); return
         }
-        val result=g.start(v,climate)
+        g.progress.value=Progress.Sending
+        val result=try { g.start(v,climate) } finally { g.progress.value=null }
         if(result !is Result.Success) {
             if(result is Result.Error) g.noteFailure(result)
             finish(g,"Scheduled climate failed (${g.lastFailure}); no automatic retry"); return
