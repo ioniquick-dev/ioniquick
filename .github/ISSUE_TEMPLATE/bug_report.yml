@@ -1,0 +1,43 @@
+name: Bug report
+description: Something didn't work with your car or phone
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never post your Hyundai email, password, PIN, VIN or any tokens.** The app's diagnostics export doesn't contain them.
+        Ioniquick works with European Hyundai (Bluelink) accounts only.
+  - type: input
+    id: car
+    attributes:
+      label: Car
+      description: Model, year and country
+      placeholder: Ioniq 5, 2022, UK
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Settings > About
+      placeholder: 0.9.0-rc5
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: Pixel 10, Android 16
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include what the car actually did, if you could check.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Activity log
+      description: Settings > Export diagnostics, then paste the lines around the problem.
+      render: text

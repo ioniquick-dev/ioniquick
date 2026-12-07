@@ -1,0 +1,74 @@
+HISTORICAL: the original v0.1 specification. Several parts were later changed (e.g. climate is fixed at 10 minutes and Smart climate was removed). See README.md for the current app.
+
+IONIQ QUICK — SPECIFICATION v0.1
+
+Purpose
+A fast native Android companion for a 2022 UK Hyundai Ioniq 5. Direct
+European Hyundai authentication and vehicle commands; no proxy, Home Assistant
+or external runtime. Separate installation from BlueDeck.
+
+1. Quick climate
+Open immediately to saved settings and last known status. Prominent start/stop;
+Celsius temperature, duration, defrost and heated steering wheel retained.
+Warm, cool and custom settings. No vehicle lock prerequisite for this EV.
+Acceptance by Hyundai is distinguished from physical confirmation.
+
+2. Departures
+Multiple one-off dates or repeating weekdays, each with its own climate settings.
+Departure means ready-by time. Begin preconditioning the selected duration before
+departure; check eligibility up to two minutes before that. Edit, disable,
+delete or skip the next occurrence. Restore future alarms after reboot/update,
+clock/time-zone changes. Never catch up a missed departure or resend an uncertain
+command automatically. Capture the selected vehicle with each schedule.
+
+3. Automatic eligibility
+One deliberate vehicle-status request per scheduled occurrence, no periodic
+polling. A failed or incomplete check skips the occurrence with an explanation.
+Traction charge must meet the configured minimum (initial default 20%).
+Repeating departures also require evidence of driving within 36 hours,
+configurable to 24 hours. An odometer increase proves driving after the previous
+observation only; it must not be treated as a drive just completed. Unknown
+recent-driving evidence fails closed. The user may explicitly confirm a drive
+just completed. A future verified Hyundai last-trip field can replace this.
+An optional 12V charge threshold is supported, initially disabled. Reported
+12V charge is not battery health. No fabricated voltage/health conversion.
+Check again at the next scheduled occurrence even after a skipped occurrence.
+
+4. Smart climate
+Keep the preferred target temperature; select defrost at <=3C and wheel heat at
+<=10C. These are initial transparent rules, not ice detection. No weather service.
+First implementation uses explicitly entered outside temperature valid for two
+hours; do not claim automatic vehicle ambient-temperature support. Stale or
+missing temperature prevents a Smart start. Automatic ambient sensing and more
+advanced duration/temperature rules remain pending API verification.
+
+5. Charging and status
+Show available traction charge, range, plug/charging state, lock/climate state,
+reported 12V charge, and the status receipt time. Unknown fields stay unknown.
+Start/stop charging and set AC/DC targets independently. Show Hyundai's remaining
+charging estimate and estimated completion clock time when available; identify
+the reported target and age. Request acceptance does not confirm application.
+
+6. Polling and reliability
+No startup live refresh and no periodic background jobs. Display locally saved
+data first; user may refresh deliberately. Allow one cached follow-up after a
+command; no automatic command retry. Background departures use explicit Android
+alarm permission, a short foreground service and visible notifications. Explain
+that force-stop, permissions, connectivity, authentication and Hyundai availability
+can prevent execution. Phone scheduling does not program the car's reservations.
+Do not promise traction-battery conditioning or replace built-in charging schedules.
+
+7. Security and diagnostics
+Reuse the reviewed EU backend, encrypted Android Keystore-backed session storage,
+TLS and no HTTP body logging. No passwords/PINs/tokens in logs or source control.
+New app needs its own sign-in. Export only a fixed-message operational history,
+without credentials, VIN, email, request/response bodies or user-entered text.
+
+Excluded
+Digital Key, remote in-car profile switching, OBD, Drive sync and Android Auto.
+
+Acceptance
+Compile and test scheduling, DST, skips, duplicate prevention, recent-driving
+evidence, battery gates and Smart rules. Verify APK signature/permissions.
+Live sign-in, climate/charging controls and locked-phone scheduled execution
+require owner testing; compilation cannot establish vehicle compatibility.

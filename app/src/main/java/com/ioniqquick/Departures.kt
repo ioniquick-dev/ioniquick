@@ -1,0 +1,152 @@
+package com.ioniqquick
+
+import android.app.*
+import android.content.*
+import android.os.*
+import android.net.Uri
+import androidx.core.app.NotificationCompat
+import com.bluedeck.data.repository.Result
+import kotlinx.coroutines.*
+import java.time.Instant
+
+object Departures {
+    private const val RESULT_CHANNEL="departures"
+    private const val PRECHECK_CHANNEL="departure_precheck"
+    fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+    private fun pending(context: Context): PendingIntent = PendingIntent.getBroadcast(context,1,
+        Intent(context,DepartureReceiver::class.java).setAction("com.ioniqquick.DEPARTURE"),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    fun reschedule(context: Context,s: QuickState) {
+        val alarms=context.getSystemService(AlarmManager::class.java)
+        alarms.cancel(pending(context))
+        if(s.paused || !s.loggedIn || !allowed(context)) return
+        // A single next alarm coalesces coincident departures and survives process death.
+        val next=s.departures.mapNotNull { Policy.next(it,System.currentTimeMillis()) }.minByOrNull { it.checkAt } ?: return
+        try { alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next.checkAt,pending(context)) }
+        catch (_: SecurityException) { /* UI exposes missing alarm permission. */ }
+    }
+    private fun notification(context: Context,text: String,precheck: Boolean = false): Notification {
+        val manager=context.getSystemService(NotificationManager::class.java)
+        val channel=if(precheck) {
+            NotificationChannel(PRECHECK_CHANNEL,"Departure precheck",NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            }
+        } else NotificationChannel(RESULT_CHANNEL,"Departures",NotificationManager.IMPORTANCE_DEFAULT)
+        manager.createNotificationChannel(channel)
+        val open=PendingIntent.getActivity(context,0,Intent(context,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder=NotificationCompat.Builder(context,channel.id).setSmallIcon(R.drawable.ic_quick)
+            .setContentTitle(context.getString(R.string.app_name)).setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open)
+        if(precheck) {
+            builder.setSilent(true).setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true).setShowWhen(false)
+        } else builder.setAutoCancel(true)
+        return builder.build()
+    }
+    fun precheckNotification(context: Context): Notification =
+        notification(context,"Preparing scheduled departure",precheck=true)
+
+    fun notify(context: Context,text: String) {
+        try { context.getSystemService(NotificationManager::class.java).notify(8,notification(context,text)) }
+        catch (_: SecurityException) { }
+    }
+}
+
+class RestoreReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context,intent: Intent) {
+        if(intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,Intent.ACTION_MY_PACKAGE_REPLACED,
+                "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED")) return
+        val pending=goAsync()
+        context.graph.scope.launch {
+            try { context.graph.ready.await(); Departures.reschedule(context,context.graph.state.value) }
+            finally { pending.finish() }
+        }
+    }
+}
+class DepartureReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context,intent: Intent) {
+        if(intent.action!="com.ioniqquick.DEPARTURE") return
+        // Only an explicit private alarm can start this short foreground service.
+        try { context.startForegroundService(Intent(context,DepartureService::class.java)) }
+        catch (_: Exception) { Departures.notify(context,"Departure could not run. Open the app to check permissions.") }
+    }
+}
+
+class DepartureService : Service() {
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    override fun onBind(intent: Intent?) = null
+    override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
+        startForeground(7,Departures.precheckNotification(this))
+        val wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"IoniqQuick:departure")
+        wake.acquire(240_000)
+        scope.launch {
+            val g=graph
+            try {
+                withTimeout(210_000) {
+                    g.ready.await()
+                    g.operations.lock()
+                    try { runDue(g) } finally { g.operations.unlock() }
+                }
+            } catch (_: Exception) {
+                g.event("Departure interrupted; outcome may be unknown. No command retry.")
+                Departures.notify(this@DepartureService,g.message.value)
+            } finally {
+                Departures.reschedule(this@DepartureService,g.state.value)
+                if(wake.isHeld) wake.release()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+            }
+        }
+        return START_NOT_STICKY
+    }
+    private suspend fun runDue(g: QuickGraph) {
+        val now=System.currentTimeMillis()
+        val s=g.state.value
+        if(s.paused || !s.loggedIn) return
+        // Reconstruct the occurrence due now. A late alarm is allowed only before departure.
+        val due=s.departures.mapNotNull { d -> Policy.next(d,now-4*60_000L)?.let { d to it } }
+            .filter { (_,o)->o.checkAt<=now && o.readyAt>now }
+            .sortedBy { it.second.readyAt }
+        if(due.isEmpty()) { g.event("Departure missed; no late climate start"); return }
+        val (d,o)=due.first()
+        // Persist the claim before touching the car: process death must never replay a start.
+        g.update { it.copy(departures=it.departures.map { item ->
+            if(due.any { pair->pair.first.id==item.id }) item.copy(lastClaim=due.first { pair->pair.first.id==item.id }.second.readyAt) else item }) }
+        Departures.reschedule(this,g.state.value)
+        if(due.size>1) g.event("Overlapping departures combined; earliest settings used")
+        val v=s.vehicles.firstOrNull { it.vin==d.vehicleVin }
+        if(v==null) { finish(g,"Skipped: scheduled vehicle unavailable"); return }
+        val status=g.refresh(v,true)
+        if(status==null) { finish(g,"Skipped: vehicle status check failed (${g.lastFailure})"); return }
+        val current=g.state.value
+        val eligibility=Policy.eligibility(d.days.isNotEmpty(),
+            if(status.tractionReported) status.evStatus?.batteryStatus else null,current.minimumBattery,
+            current.evidence[v.vin] ?: DriveEvidence(),current.recentHours,
+            if(status.auxReported) status.battery?.batteryLevel else null,
+            if(current.checkAux) current.minimumAux else null,System.currentTimeMillis())
+        if(eligibility!=null) { finish(g,eligibility); return }
+        val climate=d.climate
+        delay((o.startAt-System.currentTimeMillis()).coerceAtLeast(0))
+        if(System.currentTimeMillis()>=o.readyAt) { finish(g,"Skipped: departure time has passed"); return }
+        val latest=g.state.value.departures.firstOrNull {it.id==d.id}
+        if(g.state.value.paused || latest==null || !latest.enabled || latest.copy(lastClaim=d.lastClaim)!=d) {
+            finish(g,"Skipped: departure changed or disabled"); return
+        }
+        val result=g.start(v,climate)
+        if(result !is Result.Success) {
+            if(result is Result.Error) g.noteFailure(result)
+            finish(g,"Scheduled climate failed (${g.lastFailure}); no automatic retry"); return
+        }
+        // Same live check as a manual start: up to three readings of the car, then stop.
+        val (data, shown)=g.checkWithCar(v) { if(it.climateReported) it.airCtrlOn else null }
+        if(shown==false) g.climateStopped(v) else g.climateStarted(v)
+        finish(g,when {
+            shown==true -> "Scheduled climate is on"
+            shown==false -> "Scheduled climate: the car still reports climate off after $CHECK_RETRIES checks; no automatic restart"
+            data==null -> "Scheduled climate sent; the car couldn't be checked (${g.lastFailure})"
+            else -> "Scheduled climate sent; the car didn't report its climate"
+        })
+    }
+    private suspend fun finish(g: QuickGraph,text: String) { g.event(text); Departures.notify(this,text) }
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+}

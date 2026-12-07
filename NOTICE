@@ -1,0 +1,4 @@
+Ioniq Quick contains reviewed BlueDeck backend source, derived from tracer99/BlueDeck and BlueBridge for Android.
+Copyright 2026 tracer99; Copyright 2024-2026 Nelwyn99. Apache-2.0; see LICENSE.
+Backend copied from the locally tested feature/eu-oneapp-auth version, with injection annotations removed.
+New UI and departure scheduling are separate from BlueDeck. Not affiliated with Hyundai.
