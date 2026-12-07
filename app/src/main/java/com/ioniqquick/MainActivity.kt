@@ -130,9 +130,9 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
     }
     confirm?.let { action ->
         AlertDialog(onDismissRequest = { confirm = null },
-            title = { Text(when (action) { "drive" -> "Driven recently?"; "logout" -> "Sign out?"; else -> "Unlock the car?" }) },
+            title = { Text(when (action) { "drive" -> "Mark as recently driven?"; "logout" -> "Sign out?"; else -> "Unlock the car?" }) },
             text = { Text(when (action) {
-                "drive" -> "Tap Confirm if the car has been driven today. Repeating departures can then run for the next ${s.recentHours} hours."
+                "drive" -> "Repeating departures only warm the car while it's being driven. Confirm to count a drive now; after that the app checks the mileage itself."
                 "logout" -> "This removes your departures and the saved sign-in from this phone."
                 else -> "The car will be unlocked."
             }) },
@@ -140,7 +140,7 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
                 if (action == "drive") g.scope.launch {
                     g.update { st -> st.copy(evidence = st.evidence + (st.selected to
                         (st.evidence[st.selected] ?: DriveEvidence()).copy(lastDriveAfter = System.currentTimeMillis()))) }
-                    g.event("Recent drive confirmed")
+                    g.event("Marked as recently driven")
                 } else g.launch { if (action == "logout") logout() else command("unlock") }
                 confirm = null
             }) { Text("Confirm") } },
@@ -266,7 +266,7 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
             Text("Next departure", color = muted, fontSize = 13.sp)
             Text("${dayLabel(o.readyAt, now)} ${hm(o.readyAt)} · ${d.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(outlook.text, color = if (outlook.warn) amber else mint, fontSize = 14.sp)
-            if (outlook.offerDrive) OutlinedButton(onClick = onConfirmDrive, modifier = Modifier.padding(top = 8.dp)) { Text("Mark as driven today") }
+            if (outlook.offerDrive) OutlinedButton(onClick = onConfirmDrive, modifier = Modifier.padding(top = 8.dp)) { Text("Mark as recently driven") }
         }
     }
 }
@@ -290,7 +290,8 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
             // if that reading is recent enough or since this departure's previous time.
             return if (e.observedAt > 0 && (o.checkAt - e.observedAt <= window || (since > 0 && e.observedAt >= since - Policy.DRIVE_GRACE)))
                 Outlook("Starts if the car is driven before then", false)
-            else Outlook("Would skip: no recent drive on record", true, offerDrive = true)
+            else Outlook(if (e.lastDriveAfter > 0) "Would skip: car not driven since the last departure"
+                else "Would skip: the app hasn't seen the car driven yet", true, offerDrive = true)
         }
     }
     return Outlook("Ready · climate starts at ${hm(o.startAt)}", false)
@@ -559,7 +560,7 @@ private class Toggleable(val label: String, val on: Boolean, val enabled: Boolea
         ChipRow(listOf(24, 36), s.recentHours, { "$it hours" }) { v -> g.scope.launch { g.update { it.copy(recentHours = v) } } }
         val evidence = s.evidence[s.selected]
         Text(evidence?.lastDriveAfter?.takeIf { it > 0 }?.let { "Last drive on record: after ${whenAt(it)}" } ?: "No drive on record yet", fontSize = 13.sp)
-        OutlinedButton(onClick = { onConfirm("drive") }) { Text("Mark as driven today") }
+        OutlinedButton(onClick = { onConfirm("drive") }) { Text("Mark as recently driven") }
         Toggle("Also check the 12V battery", s.checkAux) { value -> g.scope.launch { g.update { it.copy(checkAux = value) } } }
         if (s.checkAux) ChipRow(listOf(40, 50, 60, 70), s.minimumAux, { "$it%" }) { v -> g.scope.launch { g.update { it.copy(minimumAux = v) } } }
     }

@@ -103,7 +103,8 @@ object Policy {
         recentHours: Int, aux: Int?, minimumAux: Int?, now: Long, sinceCheck: Long = 0): String? {
         if (battery == null || battery !in 0..100) return "Skipped: traction battery charge unavailable"
         if (battery < minimum) return "Skipped: traction battery below minimum"
-        if (repeating && !drivenRecently(evidence, recentHours, sinceCheck, now)) return "Skipped: recent driving not established"
+        if (repeating && !drivenRecently(evidence, recentHours, sinceCheck, now)) return if (evidence.lastDriveAfter > 0)
+            "Skipped: car not driven since the last departure" else "Skipped: the app hasn't seen the car driven yet"
         if (minimumAux != null && (aux == null || aux !in 0..100)) return "Skipped: 12V charge unavailable"
         if (minimumAux != null && aux!! < minimumAux) return "Skipped: 12V charge below minimum"
         return null
