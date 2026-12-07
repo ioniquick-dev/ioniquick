@@ -33,7 +33,7 @@ object Departures {
         } else NotificationChannel(RESULT_CHANNEL,"Departures",NotificationManager.IMPORTANCE_DEFAULT)
         manager.createNotificationChannel(channel)
         val open=PendingIntent.getActivity(context,0,Intent(context,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val builder=NotificationCompat.Builder(context,channel.id).setSmallIcon(R.drawable.ic_quick)
+        val builder=NotificationCompat.Builder(context,channel.id).setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(context.getString(R.string.app_name)).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open)
         if(precheck) {

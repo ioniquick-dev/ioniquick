@@ -60,8 +60,11 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
     /**
      * The car reported itself switched on (Ready) in a reading from the last 30 minutes.
      * Hyundai refuses remote climate then, and its climate is controlled from inside the car.
+     * Not while the car is plugged in (it can't be driven) or running climate this app started,
+     * as the car may report itself "on" during remote climate; that must never block Stop.
      */
-    fun carInUse(now: Long): Boolean = snapshot?.engineStatus == true && now - receivedAt < 30 * 60_000L
+    fun carInUse(now: Long): Boolean = snapshot?.engineStatus == true && now - receivedAt < 30 * 60_000L &&
+        (snapshot.evStatus?.batteryPlugin ?: 0) == 0 && climateFinish(now) == null
     fun climateRunning(now: Long): Boolean = climateFinish(now) != null ||
         (snapshot?.climateReported == true && snapshot.airCtrlOn && now - receivedAt < 30 * 60_000L)
 }
