@@ -52,7 +52,9 @@ Known quirks of Hyundai's European service, seen on the car:
   and rear window/mirror heating. Also available from a Quick Settings tile (phone must be unlocked).
 - **Departures:** one-off or repeating ready-by times. Two minutes before climate is due,
   the app checks the traction battery against your minimum, that the car has been driven
-  within 24 or 36 hours (repeating departures only), and optionally the 12V battery.
+  (repeating departures only: within 24 or 36 hours, or since that departure's previous
+  scheduled time, so Monday works after a weekend at home), and optionally the 12V battery.
+  A skipped departure still reads the mileage, without starting climate.
   It never catches up on a missed departure and never retries automatically.
 - **Charging:** battery, range, plug and charging state, finish estimate, start/stop and charge limits.
 - **Polling:** none in the background. The car is read when you tap Refresh, after a command,

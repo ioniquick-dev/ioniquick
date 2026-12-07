@@ -58,15 +58,19 @@ object Policy {
             Occurrence(ready, ready - CLIMATE_MS - CHECK_LEAD, ready - CLIMATE_MS)
         }
     }
-    fun next(d: Departure, now: Long, zone: ZoneId = ZoneId.systemDefault()): Occurrence? =
+    /**
+     * The next occurrence to show and run. With [includeSkipped], also one the user skipped:
+     * its alarm still fires to read the mileage, so the drive check on the next one has a reading.
+     */
+    fun next(d: Departure, now: Long, zone: ZoneId = ZoneId.systemDefault(), includeSkipped: Boolean = false): Occurrence? =
         if (!d.enabled) null
-        else occurrences(d, now, zone).firstOrNull { it.checkAt > now && it.readyAt != d.skipReadyAt && it.readyAt > d.lastClaim }
+        else occurrences(d, now, zone).firstOrNull { it.checkAt > now && (includeSkipped || it.readyAt != d.skipReadyAt) && it.readyAt > d.lastClaim }
     /**
      * The occurrence being run right now: the departure service has claimed it (its check has started)
      * and its ready-by time hasn't passed. Only a claim counts, so a missed alarm never shows as under way.
      */
     fun underway(d: Departure, now: Long, zone: ZoneId = ZoneId.systemDefault()): Occurrence? =
-        occurrences(d, now, zone).firstOrNull { it.readyAt == d.lastClaim && it.checkAt <= now && now < it.readyAt }
+        occurrences(d, now, zone).firstOrNull { it.readyAt == d.lastClaim && it.readyAt != d.skipReadyAt && it.checkAt <= now && now < it.readyAt }
     fun observe(old: DriveEvidence, mileage: Int, now: Long): DriveEvidence {
         if (mileage <= 0 || now <= old.observedAt) return old
         // Movement occurred sometime AFTER the previous observation, not necessarily now.
@@ -74,12 +78,32 @@ object Policy {
         val lowerBound = if (old.odometer > 0 && mileage > old.odometer) maxOf(old.observedAt, old.lastDriveAfter) else old.lastDriveAfter
         return DriveEvidence(mileage, now, lowerBound)
     }
+    /**
+     * The scheduled occurrence of a repeating departure before [o], ignoring skips and claims,
+     * or null for a one-off. Used so a weekday departure on Monday accepts a drive since Friday's.
+     */
+    fun previous(d: Departure, o: Occurrence, zone: ZoneId = ZoneId.systemDefault()): Occurrence? {
+        if (d.days.isEmpty() || d.minute !in 0..1439) return null
+        val date = Instant.ofEpochMilli(o.readyAt).atZone(zone).toLocalDate()
+        val day = (1L..7L).map { date.minusDays(it) }.firstOrNull { it.dayOfWeek.value in d.days } ?: return null
+        val ready = day.atTime(d.minute / 60, d.minute % 60).atZone(zone).toInstant().toEpochMilli()
+        return Occurrence(ready, ready - CLIMATE_MS - CHECK_LEAD, ready - CLIMATE_MS)
+    }
+    /**
+     * Whether the evidence shows a recent drive: within [recentHours], or since [sinceCheck]
+     * (the previous scheduled check of the same departure, 0 if none). The second covers
+     * Monday after a weekend at home; a car unused since the last departure still fails both.
+     */
+    fun drivenRecently(evidence: DriveEvidence, recentHours: Int, sinceCheck: Long, now: Long): Boolean {
+        val after = evidence.lastDriveAfter
+        if (after <= 0 || after > now) return false
+        return now - after <= recentHours * HOUR + DRIVE_GRACE || (sinceCheck > 0 && after >= sinceCheck - DRIVE_GRACE)
+    }
     fun eligibility(repeating: Boolean, battery: Int?, minimum: Int, evidence: DriveEvidence,
-        recentHours: Int, aux: Int?, minimumAux: Int?, now: Long): String? {
+        recentHours: Int, aux: Int?, minimumAux: Int?, now: Long, sinceCheck: Long = 0): String? {
         if (battery == null || battery !in 0..100) return "Skipped: traction battery charge unavailable"
         if (battery < minimum) return "Skipped: traction battery below minimum"
-        if (repeating && (evidence.lastDriveAfter <= 0 || evidence.lastDriveAfter > now ||
-                now - evidence.lastDriveAfter > recentHours * HOUR + DRIVE_GRACE)) return "Skipped: recent driving not established"
+        if (repeating && !drivenRecently(evidence, recentHours, sinceCheck, now)) return "Skipped: recent driving not established"
         if (minimumAux != null && (aux == null || aux !in 0..100)) return "Skipped: 12V charge unavailable"
         if (minimumAux != null && aux!! < minimumAux) return "Skipped: 12V charge below minimum"
         return null

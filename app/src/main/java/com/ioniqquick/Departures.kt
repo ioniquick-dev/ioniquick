@@ -20,7 +20,7 @@ object Departures {
         alarms.cancel(pending(context))
         if(s.paused || !s.loggedIn || !allowed(context)) return
         // A single next alarm coalesces coincident departures and survives process death.
-        val next=s.departures.mapNotNull { Policy.next(it,System.currentTimeMillis()) }.minByOrNull { it.checkAt } ?: return
+        val next=s.departures.mapNotNull { Policy.next(it,System.currentTimeMillis(),includeSkipped=true) }.minByOrNull { it.checkAt } ?: return
         try { alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next.checkAt,pending(context)) }
         catch (_: SecurityException) { /* UI exposes missing alarm permission. */ }
     }
@@ -120,16 +120,19 @@ class DepartureService : Service() {
         val s=g.state.value
         if(s.paused || !s.loggedIn) return
         // Reconstruct the occurrence due now. A late alarm is allowed only before departure.
-        val due=s.departures.mapNotNull { d -> Policy.next(d,now-4*60_000L)?.let { d to it } }
+        val due=s.departures.mapNotNull { d -> Policy.next(d,now-4*60_000L,includeSkipped=true)?.let { d to it } }
             .filter { (_,o)->o.checkAt<=now && o.readyAt>now }
             .sortedBy { it.second.readyAt }
         if(due.isEmpty()) { g.event("Departure missed; no late climate start"); return }
-        val (d,o)=due.first()
+        // Skipped occurrences only read the mileage; a departure that isn't skipped takes priority.
+        val running=due.filter { (d,o)->o.readyAt!=d.skipReadyAt }
+        val (d,o)=running.firstOrNull() ?: due.first()
         // Persist the claim before touching the car: process death must never replay a start.
         g.update { it.copy(departures=it.departures.map { item ->
             if(due.any { pair->pair.first.id==item.id }) item.copy(lastClaim=due.first { pair->pair.first.id==item.id }.second.readyAt) else item }) }
         Departures.reschedule(this,g.state.value)
-        if(due.size>1) g.event("Overlapping departures combined; earliest settings used")
+        if(running.isEmpty()) { readMileageOnly(g,d); return }
+        if(running.size>1) g.event("Overlapping departures combined; earliest settings used")
         val v=s.vehicles.firstOrNull { it.vin==d.vehicleVin }
         if(v==null) { finish(g,"Skipped: scheduled vehicle unavailable"); return }
         val status=g.refresh(v,true)
@@ -140,7 +143,8 @@ class DepartureService : Service() {
             if(status.tractionReported) status.evStatus?.batteryStatus else null,current.minimumBattery,
             current.evidence[v.vin] ?: DriveEvidence(),current.recentHours,
             if(status.auxReported) status.battery?.batteryLevel else null,
-            if(current.checkAux) current.minimumAux else null,System.currentTimeMillis())
+            if(current.checkAux) current.minimumAux else null,System.currentTimeMillis(),
+            Policy.previous(d,o)?.checkAt ?: 0)
         if(eligibility!=null) { finish(g,eligibility); return }
         val climate=d.climate
         delay((o.startAt-System.currentTimeMillis()).coerceAtLeast(0))
@@ -165,6 +169,16 @@ class DepartureService : Service() {
             data==null -> "Scheduled climate sent; the car couldn't be checked (${g.lastFailure})"
             else -> "Scheduled climate sent; the car didn't report its climate"
         })
+    }
+    /**
+     * A departure the user skipped: no climate and no notification, but read the car once so the
+     * next occurrence's drive check can compare against this one (e.g. Monday against Friday).
+     */
+    private suspend fun readMileageOnly(g: QuickGraph,d: Departure) {
+        val v=g.state.value.vehicles.firstOrNull { it.vin==d.vehicleVin } ?: return
+        val ok=g.refresh(v,true)!=null
+        g.event(if(ok) "Skipped as requested · mileage read for the drive check"
+            else "Skipped as requested · mileage couldn't be read (${g.lastFailure})",show=false)
     }
     private suspend fun finish(g: QuickGraph,text: String) { g.event(text); Departures.notify(this,text) }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }

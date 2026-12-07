@@ -283,10 +283,12 @@ private fun outlook(s: QuickState, d: Departure, o: Occurrence): Outlook {
     if (d.days.isNotEmpty()) {
         val e = s.evidence[d.vehicleVin.ifBlank { s.selected }] ?: DriveEvidence()
         val window = s.recentHours * Policy.HOUR + Policy.DRIVE_GRACE
-        val provenNow = e.lastDriveAfter > 0 && o.checkAt - e.lastDriveAfter <= window
+        val since = Policy.previous(d, o)?.checkAt ?: 0L
+        val provenNow = Policy.drivenRecently(e, s.recentHours, since, o.checkAt)
         if (!provenNow) {
-            // The check itself reads the odometer: driving after the last reading will count.
-            return if (e.observedAt > 0 && o.checkAt - e.observedAt <= window)
+            // The check itself reads the odometer: driving after the last reading will count,
+            // if that reading is recent enough or since this departure's previous time.
+            return if (e.observedAt > 0 && (o.checkAt - e.observedAt <= window || (since > 0 && e.observedAt >= since - Policy.DRIVE_GRACE)))
                 Outlook("Starts if the car is driven before then", false)
             else Outlook("Would skip: no recent drive on record", true, offerDrive = true)
         }
@@ -607,6 +609,7 @@ private val HowItWorks = listOf(
     "\"Sent to the car\" means Hyundai accepted the request. It doesn't prove the car carried it out.",
     "Failed or uncertain commands are never retried automatically, and a missed departure is never started late.",
     "Repeating departures need evidence of a recent drive: the odometer must have gone up since an earlier reading, or you confirm a drive yourself.",
+    "A drive counts as recent if it was within your 24 or 36 hours, or since that departure's previous scheduled time. So a weekday departure still runs on Monday after a weekend at home.",
     "The 12V percentage is the charge Hyundai reports, not the battery's health.",
     "Phone departures don't change the car's own departure schedules. Turn those off if they overlap.",
     "Departures can't run if the phone is offline or the app has been force-stopped, or if alarm permission or Hyundai's service is unavailable.",
