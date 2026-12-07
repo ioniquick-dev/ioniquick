@@ -43,7 +43,7 @@ class ClimateTile : TileService() {
             val g = graph
             g.launch {
                 val s = state.value
-                if (!s.loggedIn || s.vehicle == null) return@launch
+                if (!s.loggedIn || s.vehicle == null || s.carInUse(System.currentTimeMillis())) return@launch
                 command(if (s.climateRunning(System.currentTimeMillis())) "stop" else "start")
             }
         }
@@ -52,15 +52,17 @@ class ClimateTile : TileService() {
     private fun render(s: QuickState, busy: Boolean, waiting: Boolean) {
         val tile = qsTile ?: return
         val now = System.currentTimeMillis()
-        val running = s.climateRunning(now)
+        val inUse = s.carInUse(now)
+        val running = !inUse && s.climateRunning(now)
         tile.label = "Climate"
         tile.state = when {
-            !s.loggedIn || s.vehicle == null -> Tile.STATE_UNAVAILABLE
+            !s.loggedIn || s.vehicle == null || inUse -> Tile.STATE_UNAVAILABLE
             running -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
         val subtitle = when {
             !s.loggedIn -> "Sign in first"
+            inUse -> "Car in use"
             waiting -> graph.checkRetry.value.let { if (it == 0) "Checking…" else "Retry $it of $CHECK_RETRIES…" }
             busy -> "Sending…"
             running -> s.climateFinish(now)?.let { "On until " + Instant.ofEpochMilli(it)

@@ -57,6 +57,11 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
     /** Finish time this app expects for climate it started, if still in the future. */
     fun climateFinish(now: Long): Long? = climateFinishByVin[selected]?.takeIf { it > now }
     /** Best local belief, without asking the car: our own accepted start, or a recent "on" report. */
+    /**
+     * The car reported itself switched on (Ready) in a reading from the last 30 minutes.
+     * Hyundai refuses remote climate then, and its climate is controlled from inside the car.
+     */
+    fun carInUse(now: Long): Boolean = snapshot?.engineStatus == true && now - receivedAt < 30 * 60_000L
     fun climateRunning(now: Long): Boolean = climateFinish(now) != null ||
         (snapshot?.climateReported == true && snapshot.airCtrlOn && now - receivedAt < 30 * 60_000L)
 }

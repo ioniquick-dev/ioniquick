@@ -189,23 +189,25 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
 
 @Composable private fun ClimateTab(g: QuickGraph, s: QuickState, busy: Boolean, now: Long, message: String,
                                    onDepartures: () -> Unit, onConfirm: (String) -> Unit) {
-    val running = s.climateRunning(now)
+    val inUse = s.carInUse(now)
+    val running = !inUse && s.climateRunning(now)
     val finish = s.climateFinish(now)
     val waiting by g.checking.collectAsState()
     val retry by g.checkRetry.collectAsState()
     Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(when {
+                inUse -> "Car is in use · climate is controlled in the car"
                 running && finish != null -> "Climate on · until ${hm(finish)}"
                 running -> "Climate on"
                 else -> "Climate off · runs ${Policy.CLIMATE_MINUTES} minutes"
             }, fontSize = 16.sp, color = if (running) mint else muted, fontWeight = FontWeight.Medium)
             Button(onClick = { g.launch { command(if (running) "stop" else "start") } },
-                enabled = !busy && !waiting && s.vehicle != null,
+                enabled = !busy && !waiting && !inUse && s.vehicle != null,
                 shape = RoundedCornerShape(20.dp),
                 colors = if (running) ButtonDefaults.buttonColors(containerColor = panelHi, contentColor = mint) else ButtonDefaults.buttonColors(),
                 modifier = Modifier.fillMaxWidth().height(76.dp)) {
-                Text(when { waiting -> checkingLabel(retry); busy -> "Sending…"; running -> "Stop climate"; else -> "Start climate" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(when { waiting -> checkingLabel(retry); busy -> "Sending…"; inUse -> "Car in use"; running -> "Stop climate"; else -> "Start climate" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, color = muted, fontSize = 13.sp, modifier = Modifier.weight(1f))

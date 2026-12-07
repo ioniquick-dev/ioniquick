@@ -118,6 +118,7 @@ class DepartureService : Service() {
         if(v==null) { finish(g,"Skipped: scheduled vehicle unavailable"); return }
         val status=g.refresh(v,true)
         if(status==null) { finish(g,"Skipped: vehicle status check failed (${g.lastFailure})"); return }
+        if(status.engineStatus) { finish(g,"Skipped: the car is in use"); return }
         val current=g.state.value
         val eligibility=Policy.eligibility(d.days.isNotEmpty(),
             if(status.tractionReported) status.evStatus?.batteryStatus else null,current.minimumBattery,
