@@ -71,8 +71,10 @@ cancels departure alarms until it's opened again. Swiping it away is fine.
 
 ## Privacy
 
-- Passwords, PINs and tokens are never logged or committed. The sign-in is stored in the
-  backend's Keystore-encrypted DataStore.
+- Passwords, PINs and tokens are never logged or committed.
+- Your email and password are stored on the phone, encrypted (AES-GCM) with an Android
+  Keystore key that can't be exported, so the app can sign in again by itself when Hyundai
+  ends a session. Signing out deletes them. App backups are disabled.
 - The activity log and **Export diagnostics** contain fixed messages only: a category and an
   HTTP code on failure, never server text, email, VIN or tokens.
 

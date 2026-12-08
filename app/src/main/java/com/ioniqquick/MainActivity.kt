@@ -551,7 +551,8 @@ private class Toggleable(val label: String, val on: Boolean, val enabled: Boolea
         Text("After a command, the app reads the car itself to confirm it worked, because Hyundai's saved " +
             "status lags behind. This sets the wait before that first reading. If the car is still busy it " +
             "refuses, so the app retries every 5 seconds, up to $CHECK_RETRIES times, then reports what it found. " +
-            "Shorter confirms sooner when your car responds quickly; longer means fewer retries.", color = muted, fontSize = 12.sp)
+            "Shorter confirms sooner when your car responds quickly; longer means fewer retries. " +
+            "Charge limit changes always wait at least $LIMITS_MIN_DELAY_SECONDS seconds, as the car takes longer to apply them.", color = muted, fontSize = 12.sp)
     }
     Section("Departure checks") {
         Text("Minimum battery", color = muted, fontSize = 13.sp)
@@ -649,7 +650,7 @@ private val HowItWorks = listOf(
             trailingIcon = { TextButton(onClick = { showPassword = !showPassword }, enabled = !busy) { Text(if (showPassword) "Hide" else "Show") } })
         Button(onClick = submit, enabled = canSignIn, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text(if (busy) "Signing in…" else "Sign in") }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(message, color = mint)
-        Text("Connects directly to Hyundai. Your sign-in is encrypted on this phone.", color = muted, fontSize = 13.sp)
+        Text("Connects directly to Hyundai. Your email and password are saved encrypted on this phone, so the app can sign in again by itself if Hyundai ends the session.", color = muted, fontSize = 13.sp)
         Text("Unofficial app, not affiliated with or endorsed by Hyundai. It uses Hyundai's European service, " +
             "which may change without notice. Use at your own risk.", color = muted, fontSize = 12.sp)
         TextButton(onClick = { g.launch { signIn("", "", true) } }, enabled = !busy) { Text("Try the demo (no car)") }

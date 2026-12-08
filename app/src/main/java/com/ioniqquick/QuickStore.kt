@@ -70,6 +70,8 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
 }
 
 const val CHECK_RETRIES = 3
+/** Charge-limit changes take the car longer to settle: on the test car 5 s never worked, 8 s did. */
+const val LIMITS_MIN_DELAY_SECONDS = 8
 
 /** Stages of a command in flight. Shown live; only the outcome goes in the activity log. */
 sealed interface Progress {
@@ -105,7 +107,10 @@ private const val RETRY_GAP_MS = 5_000L
 class QuickGraph(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val preferences = PreferencesManager(context)
-    val repository = VehicleRepository(preferences, SecureCredentialsManager(context), DemoVehicleStore())
+    /** Email and password, AES-GCM encrypted with a Keystore key that never leaves this phone. */
+    private val credentials = SecureCredentialsManager(context)
+    val repository = VehicleRepository(preferences, credentials, DemoVehicleStore())
+    private val reSignIn = Mutex()
     private val gson = Gson()
     private val key = stringPreferencesKey("ioniq_quick_state_v1")
     private val stateLock = Mutex()
@@ -156,6 +161,8 @@ class QuickGraph(private val context: Context) {
         val result=if(demo) repository.enterDemoMode() else repository.login(email,password)
         if(result !is Result.Success) { event("Sign-in failed. Check credentials or complete verification in myHyundai."); return }
         preferences.setStayLoggedIn30Days(true)
+        // Saved so the app can sign in again by itself when Hyundai ends the session.
+        if(!demo) credentials.saveCredentials(email.trim(),password,"") else credentials.clearSavedCredentials()
         when(val fleet=repository.getVehicles()) {
             is Result.Success -> {
                 val selected=fleet.data.firstOrNull()?.vin.orEmpty()
@@ -166,8 +173,28 @@ class QuickGraph(private val context: Context) {
             else -> event("Signed in, but vehicle list unavailable. Try signing in again.")
         }
     }
+    /**
+     * Hyundai sometimes refuses to renew the sign-in, and the backend then ends the session.
+     * If that happens during [call], sign in again with the saved email and password and
+     * retry once. A call that failed for that reason never reached the car, so retrying is safe.
+     */
+    private suspend fun <T> withSignIn(call: suspend () -> Result<T>): Result<T> {
+        val first=call()
+        if(first !is Result.Error || state.value.demo || preferences.isLoggedIn.first()) return first
+        return if(signInAgain()) call() else first
+    }
+    private suspend fun signInAgain(): Boolean = reSignIn.withLock {
+        if(preferences.isLoggedIn.first()) return true // another call already did it
+        val saved=credentials.getSavedCredentials() ?: return false
+        preferences.setRegion(Region.EU.name)
+        preferences.setStayLoggedIn30Days(true)
+        val ok=repository.login(saved.username,saved.password) is Result.Success && preferences.isLoggedIn.first()
+        event(if(ok) "Hyundai ended the sign-in; signed in again automatically"
+            else "Hyundai ended the sign-in and signing in again didn't work",show=false)
+        ok
+    }
     suspend fun refresh(v: Vehicle, live: Boolean): VehicleStatusData? {
-        return when(val result=repository.getVehicleStatus(v.vin,forceRefresh=live,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator)) {
+        return when(val result=withSignIn { repository.getVehicleStatus(v.vin,forceRefresh=live,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator) }) {
             is Result.Success -> {
                 val now=System.currentTimeMillis()
                 val data=if(state.value.demo) result.data.copy(tractionReported=true,auxReported=true,lockReported=true,climateReported=true,chargeReported=true) else result.data
@@ -213,9 +240,9 @@ class QuickGraph(private val context: Context) {
         }
     }
     suspend fun start(v: Vehicle, climate: Climate): Result<Unit> =
-        repository.startClimate(
+        withSignIn { repository.startClimate(
             vin=v.vin,tempF=Policy.fahrenheit(climate.temperature),defrost=climate.defrost,heatedSteering=climate.wheel,rearHeating=climate.rear,
-            durationMinutes=Policy.CLIMATE_MINUTES,isEv=true,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator)
+            durationMinutes=Policy.CLIMATE_MINUTES,isEv=true,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator) }
             .also { repository.takeLastEuropeCommand() } // Hyundai's command records don't track completion here.
 
     /** Climate runs for 10 minutes from when the car is believed to have started it. */
@@ -238,13 +265,13 @@ class QuickGraph(private val context: Context) {
      * readings while busy) or doesn't show the change yet, retry every 5 s, up to 3 times.
      * Returns the last successful reading (null if none) and whether it shows the change.
      */
-    suspend fun checkWithCar(v: Vehicle, shows: (VehicleStatusData) -> Boolean?): Pair<VehicleStatusData?, Boolean?> {
+    suspend fun checkWithCar(v: Vehicle, minDelaySeconds: Int = 0, shows: (VehicleStatusData) -> Boolean?): Pair<VehicleStatusData?, Boolean?> {
         try {
             var last: VehicleStatusData?=null
             var verdict: Boolean?=null
             var busyLast=false
             for(attempt in 0..CHECK_RETRIES) {
-                val wait=if(attempt==0) state.value.checkDelaySeconds.coerceIn(3, 30)*1000L else RETRY_GAP_MS
+                val wait=if(attempt==0) maxOf(state.value.checkDelaySeconds.coerceIn(3, 30),minDelaySeconds)*1000L else RETRY_GAP_MS
                 progress.value=Progress.Waiting(System.currentTimeMillis()+wait,attempt,busyLast)
                 ClimateTile.update(context)
                 delay(wait)
@@ -265,11 +292,11 @@ class QuickGraph(private val context: Context) {
         val sentAt=System.currentTimeMillis()
         val result=try { when(action) {
             "start" -> start(v,s.climate)
-            "stop" -> repository.stopClimate(v.vin,true,v.regId,v.generation,v.brandIndicator)
-            "lock" -> repository.lockDoors(v.vin,v.regId,v.generation,v.brandIndicator)
-            "unlock" -> repository.unlockDoors(v.vin,v.regId,v.generation,v.brandIndicator)
-            "charge" -> repository.startCharging(v.vin,v.regId,v.generation,v.brandIndicator,v.vehicleIdentifier)
-            "stopcharge" -> repository.stopCharging(v.vin,v.regId,v.generation,v.brandIndicator,v.vehicleIdentifier)
+            "stop" -> withSignIn { repository.stopClimate(v.vin,true,v.regId,v.generation,v.brandIndicator) }
+            "lock" -> withSignIn { repository.lockDoors(v.vin,v.regId,v.generation,v.brandIndicator) }
+            "unlock" -> withSignIn { repository.unlockDoors(v.vin,v.regId,v.generation,v.brandIndicator) }
+            "charge" -> withSignIn { repository.startCharging(v.vin,v.regId,v.generation,v.brandIndicator,v.vehicleIdentifier) }
+            "stopcharge" -> withSignIn { repository.stopCharging(v.vin,v.regId,v.generation,v.brandIndicator,v.vehicleIdentifier) }
             else -> return
         } } finally { progress.value=null }
         repository.takeLastEuropeCommand()
@@ -310,7 +337,7 @@ class QuickGraph(private val context: Context) {
     suspend fun targets(ac: Int,dc: Int) {
         val v=state.value.vehicle ?: return
         progress.value=Progress.Sending
-        val result=try { repository.setChargeTarget(v.vin,ac,dc,v.regId,v.generation,v.brandIndicator) } finally { progress.value=null }
+        val result=try { withSignIn { repository.setChargeTarget(v.vin,ac,dc,v.regId,v.generation,v.brandIndicator) } } finally { progress.value=null }
         repository.takeLastEuropeCommand()
         if(result !is Result.Success) {
             if(result is Result.Error) noteFailure(result)
@@ -321,7 +348,7 @@ class QuickGraph(private val context: Context) {
         update { it.copy(chargeLimitsByVin=it.chargeLimitsByVin+(v.vin to ChargeLimits(ac,dc)),
             sentLimitsByVin=it.sentLimitsByVin+(v.vin to SentLimits(ac,dc,System.currentTimeMillis()))) }
         event("Charge limits sent", show=false)
-        val (data, shown)=checkWithCar(v) { d ->
+        val (data, shown)=checkWithCar(v,LIMITS_MIN_DELAY_SECONDS) { d ->
             val carAc=d.evStatus?.acChargeTarget; val carDc=d.evStatus?.dcChargeTarget
             if(carAc==null || carDc==null) null else carAc==ac && carDc==dc
         }
@@ -347,6 +374,7 @@ class QuickGraph(private val context: Context) {
         update { it.copy(departures=emptyList(),vehicles=emptyList(),selected="",snapshot=null,loggedIn=false,demo=false,evidence=emptyMap(),climateFinishByVin=emptyMap()) }
         Departures.reschedule(context,state.value)
         repository.logout()
+        credentials.clearSavedCredentials()
         event("Signed out; departures removed")
     }
 }
