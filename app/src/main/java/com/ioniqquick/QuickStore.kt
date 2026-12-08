@@ -38,7 +38,9 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
     val evReceivedAt: Long = 0,
     /** Seconds to wait before reading the car after a command, and between retries. */
     val checkDelaySeconds: Int = 8,
-    val sentLimitsByVin: Map<String, SentLimits> = emptyMap()) {
+    val sentLimitsByVin: Map<String, SentLimits> = emptyMap(),
+    /** The account's departures, set aside while demo mode is on so demo ones never mix with them. */
+    val setAside: List<Departure> = emptyList()) {
     val vehicle: Vehicle? get() = vehicles.firstOrNull { it.vin == selected }
     /**
      * Charge limits from the latest status, or the last ones the car reported or accepted.
@@ -166,7 +168,9 @@ class QuickGraph(private val context: Context) {
         when(val fleet=repository.getVehicles()) {
             is Result.Success -> {
                 val selected=fleet.data.firstOrNull()?.vin.orEmpty()
-                update { it.copy(vehicles=fleet.data,selected=selected,loggedIn=true,demo=demo,snapshot=null,receivedAt=0) }
+                val vins=fleet.data.map { v -> v.vin }.toSet()
+                update { st -> signedIn(st,vins,demo).copy(vehicles=fleet.data,selected=selected,snapshot=null,receivedAt=0) }
+                Departures.reschedule(context,state.value)
                 event(if(demo) "Demo mode — no vehicle commands" else "Signed in")
                 state.value.vehicle?.let { refresh(it,false) }
             }
@@ -371,13 +375,32 @@ class QuickGraph(private val context: Context) {
         Departures.reschedule(context,state.value)
     }
     suspend fun logout() {
-        update { it.copy(departures=emptyList(),vehicles=emptyList(),selected="",snapshot=null,loggedIn=false,demo=false,evidence=emptyMap(),climateFinishByVin=emptyMap()) }
+        update { signedOut(it) }
         Departures.reschedule(context,state.value)
         repository.logout()
         credentials.clearSavedCredentials()
-        event("Signed out; departures removed")
+        event("Signed out; departures kept for when you sign in again")
     }
 }
+
+/**
+ * Departures for the account's own cars survive signing in; ones for cars it doesn't have are
+ * dropped. Demo mode starts empty and sets the account's departures aside until it ends.
+ */
+internal fun signedIn(st: QuickState, vins: Set<String>, demo: Boolean): QuickState {
+    val own=if(st.demo) st.setAside else st.departures
+    return st.copy(loggedIn=true,demo=demo,
+        departures=if(demo) emptyList() else own.filter { it.vehicleVin in vins },
+        setAside=if(demo) own else emptyList())
+}
+
+/**
+ * Departures and drive evidence stay, so signing back in to the same account picks them up.
+ * Nothing runs while signed out: Departures.reschedule needs loggedIn.
+ */
+internal fun signedOut(st: QuickState): QuickState =
+    st.copy(departures=if(st.demo) st.setAside else st.departures,setAside=emptyList(),
+        vehicles=emptyList(),selected="",snapshot=null,loggedIn=false,demo=false,climateFinishByVin=emptyMap())
 
 /** Fixed wording only, so the activity log can tell failures apart without storing server text. */
 internal fun failureReason(code: Int?, stillSignedIn: Boolean): String = when {

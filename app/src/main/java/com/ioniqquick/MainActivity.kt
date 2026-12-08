@@ -133,7 +133,7 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
             title = { Text(when (action) { "drive" -> "Mark as recently driven?"; "logout" -> "Sign out?"; else -> "Unlock the car?" }) },
             text = { Text(when (action) {
                 "drive" -> "Repeating departures only warm the car while it's being driven. Confirm to count a drive now; after that the app checks the mileage itself."
-                "logout" -> "This removes your departures and the saved sign-in from this phone."
+                "logout" -> "This removes the saved sign-in from this phone. Departures are kept but won't run until you sign in again."
                 else -> "The car will be unlocked."
             }) },
             confirmButton = { TextButton(onClick = {
