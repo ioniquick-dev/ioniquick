@@ -43,6 +43,11 @@ Known quirks of Hyundai's European service, seen on the car:
 - Hyundai's saved status lags behind the car and sometimes leaves out charge limits or the
   charging section. The app keeps the last known values and checks with the car after changes.
 - Remote climate always runs for 15 minutes on this car.
+- A start sent while climate is already running changes its temperature and defrost, but not
+  the heated wheel, rear window or mirrors, and doesn't restart the 15 minutes. So the app
+  reads the car before starting and leaves climate started elsewhere alone; a departure that
+  finds climate running stops it and starts again, unless the car is plugged in and the app
+  didn't start it (most likely the car's own schedule).
 - Hyundai's command-records endpoint doesn't confirm completion for this car, so the app
   confirms with a live reading instead.
 

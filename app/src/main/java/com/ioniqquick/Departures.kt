@@ -153,11 +153,15 @@ class DepartureService : Service() {
         if(g.state.value.paused || latest==null || !latest.enabled || latest.copy(lastClaim=d.lastClaim)!=d) {
             finish(g,"Skipped: departure changed or disabled"); return
         }
-        // The car ignores a start while climate is already running, so that climate would end
-        // early. Stop it and start again for the full run. When plugged in, leave it: that is most
-        // likely the car's own scheduled climate, which runs longer than a remote start.
+        // A start while climate is already running doesn't restart the car's timer (it only changes
+        // temperature and defrost), so that climate would end early. Stop it and start again for the
+        // full run with this departure's settings. Exception: plugged in and not started by this app,
+        // which is most likely the car's own schedule (about 30 minutes): leave it, and say "Time to
+        // leave" at the ready-by time.
         if(status.climateReported && status.airCtrlOn) {
-            if((status.evStatus?.batteryPlugin ?: 0)!=0) {
+            val ours=(g.state.value.climateFinishByVin[v.vin] ?: 0L)>System.currentTimeMillis()
+            if((status.evStatus?.batteryPlugin ?: 0)!=0 && !ours) {
+                g.climateEndsAt(v,o.readyAt)
                 finish(g,"Climate already on while plugged in (probably the car's own schedule); left running"); return
             }
             g.progress.value=Progress.Sending

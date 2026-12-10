@@ -69,7 +69,15 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
         (snapshot.evStatus?.batteryPlugin ?: 0) == 0 && climateFinish(now) == null
     fun climateRunning(now: Long): Boolean = climateFinish(now) != null ||
         (snapshot?.climateReported == true && snapshot.airCtrlOn && now - receivedAt < 30 * 60_000L)
+    /** What the car itself last reported running, e.g. "defrost · wheel"; null unless it reported climate on. */
+    fun carClimate(now: Long): String? = snapshot?.takeIf { it.climateReported && it.airCtrlOn && now - receivedAt < 30 * 60_000L }
+        ?.let { carClimateText(it.defrost, it.steerWheelHeat, it.sideBackWindowHeat) }
 }
+
+/** The extras the car reports on, for showing beside the climate state. */
+internal fun carClimateText(defrost: Boolean, wheel: Int, rear: Int): String =
+    listOfNotNull("defrost".takeIf { defrost }, "wheel".takeIf { wheel > 0 }, "rear & mirrors".takeIf { rear > 0 })
+        .joinToString(" · ").ifEmpty { "no defrost or heaters" }
 
 const val CHECK_RETRIES = 3
 /** Charge-limit changes take the car longer to settle: on the test car 5 s never worked, 8 s did. */
@@ -256,10 +264,17 @@ class QuickGraph(private val context: Context) {
         withSignIn { repository.stopClimate(v.vin,true,v.regId,v.generation,v.brandIndicator) }
             .also { repository.takeLastEuropeCommand() }
 
-    /** Climate runs for [Policy.CLIMATE_MINUTES] from when the car is believed to have started it. */
-    /** [sentAt] is when the start command went out: the car's run time counts from then, not from the check. */
-    suspend fun climateStarted(v: Vehicle, sentAt: Long = System.currentTimeMillis()) {
-        update { it.copy(climateFinishByVin=it.climateFinishByVin+(v.vin to sentAt+Policy.CLIMATE_MINUTES*60_000L)) }
+    /**
+     * Climate runs for [Policy.CLIMATE_MINUTES] from when the car started it. [sentAt] is when the
+     * start command went out: the run time counts from then, not from the check. Only call this for
+     * climate this app saw go from off to on: a start sent while climate is already running doesn't
+     * restart the car's timer (seen on the test car), so the end time would be wrong.
+     */
+    suspend fun climateStarted(v: Vehicle, sentAt: Long = System.currentTimeMillis()) =
+        climateEndsAt(v, sentAt+Policy.CLIMATE_MINUTES*60_000L)
+    /** Records when climate is expected to end, for the countdown and "Time to leave". */
+    suspend fun climateEndsAt(v: Vehicle, at: Long) {
+        update { it.copy(climateFinishByVin=it.climateFinishByVin+(v.vin to at)) }
         ClimateEnd.schedule(context,state.value)
     }
     suspend fun climateStopped(v: Vehicle) {
@@ -299,6 +314,18 @@ class QuickGraph(private val context: Context) {
 
     suspend fun command(action: String) {
         val s=state.value; val v=s.vehicle ?: return
+        // A start sent while climate is already running (from the official app, or the car's own
+        // schedule) changes its temperature and defrost but not its heaters or its end time. So read
+        // the car first and leave climate started elsewhere alone. If the reading fails, start anyway.
+        if(action=="start") {
+            progress.value=Progress.Reading(0); ClimateTile.update(context)
+            val before=try { refresh(v,true) } finally { progress.value=null }
+            if(!state.value.loggedIn) return
+            if(before!=null && before.climateReported && before.airCtrlOn) {
+                event("Climate is already on, started elsewhere. Nothing sent, so its settings stay as they are.")
+                ClimateTile.update(context); return
+            }
+        }
         progress.value=Progress.Sending; ClimateTile.update(context)
         val sentAt=System.currentTimeMillis()
         val result=try { when(action) {

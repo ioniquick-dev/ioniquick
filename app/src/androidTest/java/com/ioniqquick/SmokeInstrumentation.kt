@@ -32,7 +32,7 @@ class SmokeInstrumentation : Instrumentation() {
                 check(reopened.state.value.climate==Climate(23.5,1,true,true)) { "Encrypted settings restore failed" }
                 reopened.scope.cancel()
                 check(Departures.allowed(targetContext)) { "Alarm permission required" }
-                val ready=Instant.now().truncatedTo(ChronoUnit.MINUTES).plus(13,ChronoUnit.MINUTES) /* fixed 10-minute climate + 2-minute check lead */.atZone(ZoneId.systemDefault())
+                val ready=Instant.now().truncatedTo(ChronoUnit.MINUTES).plus(Policy.CLIMATE_MINUTES+3L,ChronoUnit.MINUTES) /* climate run + 2-minute check lead + 1 to spare */.atZone(ZoneId.systemDefault())
                 val d=Departure(name="Emulator integration test",date=ready.toLocalDate().toString(),minute=ready.hour*60+ready.minute,
                     climate=Climate(23.0,1),vehicleVin=g.state.value.selected)
                 val since=System.currentTimeMillis() // Earlier runs leave their own results in the log.

@@ -202,6 +202,8 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
                 running -> "Climate on"
                 else -> "Climate off · runs ${Policy.CLIMATE_MINUTES} minutes"
             }, fontSize = 16.sp, color = if (running) mint else muted, fontWeight = FontWeight.Medium)
+            // What the car reports, which can differ from the settings below (they're for the next start).
+            if (running) s.carClimate(now)?.let { Text("Car reports: $it", fontSize = 13.sp, color = muted) }
             Button(onClick = { g.launch { command(if (running) "stop" else "start") } },
                 enabled = !busy && progress == null && !inUse && s.vehicle != null,
                 shape = RoundedCornerShape(20.dp),
