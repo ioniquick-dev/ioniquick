@@ -13,7 +13,8 @@ class WeekendTest {
     private fun at(day: Int, h: Int, m: Int) = LocalDateTime.of(2026, 12, day, h, m).atZone(zone).toInstant().toEpochMilli()
     private val weekdays = Departure(minute = 7 * 60 + 30, days = (1..5).toSet())
     private val monday = Policy.next(weekdays, at(6, 12, 0), zone)!!
-    private val fridayCheck = at(4, 7, 18)
+    // Worked out from Policy so the test follows CLIMATE_MINUTES.
+    private val fridayCheck = Policy.next(weekdays, at(3, 12, 0), zone)!!.checkAt
 
     @Test fun previousOfMondayIsFriday() = assertEquals(fridayCheck, Policy.previous(weekdays, monday, zone)?.checkAt)
     @Test fun previousOfTuesdayIsMonday() {
@@ -37,7 +38,7 @@ class WeekendTest {
 
     @Test fun movementBeforeFridayDoesNotCount() {
         // Last reading Thursday (Friday's departure was skipped), so the drive can't be placed after Friday.
-        val thursday = at(3, 7, 18)
+        val thursday = Policy.next(weekdays, at(2, 12, 0), zone)!!.checkAt
         val e = Policy.observe(DriveEvidence(1000, thursday, thursday - 86_400_000L), 1020, monday.checkAt)
         assertNotNull(Policy.eligibility(true, 80, 20, e, 36, null, null, monday.checkAt, fridayCheck))
     }
