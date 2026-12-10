@@ -153,6 +153,24 @@ class DepartureService : Service() {
         if(g.state.value.paused || latest==null || !latest.enabled || latest.copy(lastClaim=d.lastClaim)!=d) {
             finish(g,"Skipped: departure changed or disabled"); return
         }
+        // The car ignores a start while climate is already running, so that climate would end
+        // early. Stop it and start again for the full run. When plugged in, leave it: that is most
+        // likely the car's own scheduled climate, which runs longer than a remote start.
+        if(status.climateReported && status.airCtrlOn) {
+            if((status.evStatus?.batteryPlugin ?: 0)!=0) {
+                finish(g,"Climate already on while plugged in (probably the car's own schedule); left running"); return
+            }
+            g.progress.value=Progress.Sending
+            val stopped=try { g.stop(v) } finally { g.progress.value=null }
+            if(stopped !is Result.Success) {
+                if(stopped is Result.Error) g.noteFailure(stopped)
+                finish(g,"Climate already on and couldn't be stopped to restart it (${g.lastFailure}); left running"); return
+            }
+            val (_, off)=g.checkWithCar(v) { if(it.climateReported) !it.airCtrlOn else null }
+            if(off!=true) { finish(g,"Climate already on; stop sent but not confirmed, so no restart"); return }
+            g.climateStopped(v)
+            g.event("Climate already on; stopped to restart for the full ${Policy.CLIMATE_MINUTES} minutes",show=false)
+        }
         g.progress.value=Progress.Sending
         val sentAt=System.currentTimeMillis()
         val result=try { g.start(v,climate) } finally { g.progress.value=null }

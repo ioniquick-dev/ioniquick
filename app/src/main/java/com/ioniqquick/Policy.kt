@@ -36,15 +36,16 @@ object Policy {
     }
     /**
      * Day for a time the user hasn't pinned to a date: today if it can still run today
-     * (status check and 10 minutes of climate fit before it), otherwise tomorrow.
+     * (status check and 15 minutes of climate fit before it), otherwise tomorrow.
      */
     fun autoDate(minute: Int, now: Long = System.currentTimeMillis(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): java.time.LocalDate {
         val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         return if (next(Departure(date = today.toString(), minute = minute), now, zone) != null) today else today.plusDays(1)
     }
-    // European Ioniq 5 remote climate runs for a fixed 10 minutes; the car ignores any requested
-    // duration. Older saved settings may still hold another value, so nothing reads Climate.minutes.
-    const val CLIMATE_MINUTES = 10
+    // European Ioniq 5 remote climate runs for a fixed 15 minutes (seen on the test car); the car
+    // ignores any requested duration. Older saved settings may still hold another value, so nothing
+    // reads Climate.minutes. Departures start climate this long before the ready-by time.
+    const val CLIMATE_MINUTES = 15
     private const val CLIMATE_MS = CLIMATE_MINUTES * 60_000L
     val chargeLimits = listOf(50, 60, 70, 80, 90, 100)
     private fun occurrences(d: Departure, now: Long, zone: ZoneId): List<Occurrence> {

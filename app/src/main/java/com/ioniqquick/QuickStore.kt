@@ -219,6 +219,9 @@ class QuickGraph(private val context: Context) {
                     climateFinishByVin=if(live && data.climateReported && !data.airCtrlOn)
                         s.climateFinishByVin-v.vin else s.climateFinishByVin,
                     evidence=if(live) s.evidence + (v.vin to Policy.observe(s.evidence[v.vin] ?: DriveEvidence(),result.data.totalMileage,now)) else s.evidence) }
+                // Without an odometer the drive check can't move on, so say so instead of failing silently.
+                if(live && !state.value.demo && result.data.totalMileage<=0)
+                    event("Reading from the car had no odometer; drive check not updated",show=false)
                 lastFailure=""
                 data
             }
@@ -249,8 +252,12 @@ class QuickGraph(private val context: Context) {
             durationMinutes=Policy.CLIMATE_MINUTES,isEv=true,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator) }
             .also { repository.takeLastEuropeCommand() } // Hyundai's command records don't track completion here.
 
-    /** Climate runs for 10 minutes from when the car is believed to have started it. */
-    /** [sentAt] is when the start command went out: the car's 10 minutes run from then, not from the check. */
+    suspend fun stop(v: Vehicle): Result<Unit> =
+        withSignIn { repository.stopClimate(v.vin,true,v.regId,v.generation,v.brandIndicator) }
+            .also { repository.takeLastEuropeCommand() }
+
+    /** Climate runs for [Policy.CLIMATE_MINUTES] from when the car is believed to have started it. */
+    /** [sentAt] is when the start command went out: the car's run time counts from then, not from the check. */
     suspend fun climateStarted(v: Vehicle, sentAt: Long = System.currentTimeMillis()) {
         update { it.copy(climateFinishByVin=it.climateFinishByVin+(v.vin to sentAt+Policy.CLIMATE_MINUTES*60_000L)) }
         ClimateEnd.schedule(context,state.value)

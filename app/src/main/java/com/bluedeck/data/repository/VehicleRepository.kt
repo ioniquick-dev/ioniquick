@@ -1742,6 +1742,21 @@ class VehicleRepository constructor(
                 return Result.Success(data)
             }
 
+            // A live read of an older (non-CCS2) car carries no odometer: Hyundai only puts it in the
+            // cached status, which the live read has just updated. Take it from there so drive
+            // detection, which compares odometer readings from live reads, gets a value.
+            suspend fun withOdometer(parsed: Result<VehicleStatusData>, authorization: String): Result<VehicleStatusData> {
+                if (!forceRefresh || parsed !is Result.Success || parsed.data.totalMileage > 0) return parsed
+                val cached = runCatching {
+                    if (ccs2First) api.getCachedCcs2VehicleStatus(authorization, vehicleId)
+                    else api.getCachedVehicleStatus(authorization, vehicleId)
+                }.getOrNull() ?: return parsed
+                if (!cached.isSuccessful || euResponseFailed(cached.body())) return parsed
+                val reply = parseStatus(cached.body())
+                val mileage = if (reply is Result.Success) reply.data.totalMileage else 0
+                return if (mileage > 0) Result.Success(parsed.data.copy(totalMileage = mileage)) else parsed
+            }
+
             var (fallbackResponse, json) = fetchStatus(bearerToken())
             if (!fallbackResponse.isSuccessful || euResponseFailed(json)) {
                 if (isLikelyAuthFailure(fallbackResponse.code(), json)) {
@@ -1754,7 +1769,7 @@ class VehicleRepository constructor(
                             fallbackResponse = retry.first
                             json = retry.second
                             if (fallbackResponse.isSuccessful && !euResponseFailed(json)) {
-                                val parsed = parseStatus(json)
+                                val parsed = withOdometer(parseStatus(json), "Bearer $refreshedToken")
                                 if (parsed is Result.Success) {
                                     preferencesManager.setLastStatusRefresh(System.currentTimeMillis())
                                 }
@@ -1782,7 +1797,7 @@ class VehicleRepository constructor(
                     fallbackResponse.code()
                 )
             }
-            val parsed = parseStatus(json)
+            val parsed = withOdometer(parseStatus(json), bearerToken())
             if (parsed is Result.Success) {
                 preferencesManager.setLastStatusRefresh(System.currentTimeMillis())
             }

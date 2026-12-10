@@ -26,7 +26,7 @@ No other models, regions or phones have been tried.
 |---|---|
 | Sign-in (European account) | ✅ Works on the car |
 | Status refresh (battery, range, plug, lock, climate) | ✅ Works on the car |
-| Climate start / stop (10 minutes) | ✅ Works on the car |
+| Climate start / stop (15 minutes) | ✅ Works on the car |
 | Charging start / stop | ✅ Works on the car |
 | Charge limits (AC / DC), confirmed by a live reading | ✅ Works on the car |
 | Check with the car after each command | ⏳ Not yet tried on the car |
@@ -42,7 +42,7 @@ Known quirks of Hyundai's European service, seen on the car:
   retry a few seconds later works, and the app retries automatically after commands.
 - Hyundai's saved status lags behind the car and sometimes leaves out charge limits or the
   charging section. The app keeps the last known values and checks with the car after changes.
-- Remote climate always runs for 10 minutes on this car.
+- Remote climate always runs for 15 minutes on this car.
 - Hyundai's command-records endpoint doesn't confirm completion for this car, so the app
   confirms with a live reading instead.
 

@@ -10,17 +10,17 @@ class PolicyTest {
     @Test fun oneOffUsesReadyTimeAndCheckLead() {
         val o = Policy.next(Departure(date="2026-12-07",minute=480),ms("2026-12-06T20:00:00Z"),zone)!!
         assertEquals(ms("2026-12-07T08:00:00Z"),o.readyAt)
-        assertEquals(ms("2026-12-07T07:48:00Z"),o.checkAt)
+        assertEquals(ms("2026-12-07T07:43:00Z"),o.checkAt)
     }
     @Test fun neverCatchUpMissedOneOff() {
         assertNull(Policy.next(Departure(date="2026-12-07",minute=480),ms("2026-12-07T07:49:00Z"),zone))
     }
-    @Test fun savedNonTenMinuteDurationStillRunsTenMinutes() {
-        // Older versions saved 5/15/20; the car only runs 10, so timing ignores the saved value.
+    @Test fun savedDurationIsIgnoredCarRunsFifteenMinutes() {
+        // Older versions saved 5/15/20; the car always runs 15, so timing ignores the saved value.
         val d = Departure(date="2026-12-07", minute=480, climate=Climate(minutes=20))
         val occurrence = Policy.next(d, ms("2026-12-06T20:00:00Z"), zone)!!
-        assertEquals(ms("2026-12-07T07:48:00Z"), occurrence.checkAt)
-        assertEquals(ms("2026-12-07T07:50:00Z"), occurrence.startAt)
+        assertEquals(ms("2026-12-07T07:43:00Z"), occurrence.checkAt)
+        assertEquals(ms("2026-12-07T07:45:00Z"), occurrence.startAt)
     }
     @Test fun repeatSelectsWeekdays() {
         val o=Policy.next(Departure(days=setOf(1),minute=480),ms("2026-12-07T09:00:00Z"),zone)!!
