@@ -80,6 +80,8 @@ internal fun carClimateText(defrost: Boolean, wheel: Int, rear: Int): String =
         .joinToString(" · ").ifEmpty { "no defrost or heaters" }
 
 const val CHECK_RETRIES = 3
+/** Wait before trying a departure's reading again after it got no answer. */
+const val NO_ANSWER_GAP_MS = 15_000L
 /** Charge-limit changes take the car longer to settle: on the test car 5 s never worked, 8 s did. */
 const val LIMITS_MIN_DELAY_SECONDS = 8
 
@@ -195,14 +197,19 @@ class QuickGraph(private val context: Context) {
         if(first !is Result.Error || state.value.demo || preferences.isLoggedIn.first()) return first
         return if(signInAgain()) call() else first
     }
-    private suspend fun signInAgain(): Boolean = reSignIn.withLock {
-        if(preferences.isLoggedIn.first()) return true // another call already did it
+    /** With [fresh], signs in again even though the session still looks valid (its renewal got no answer). */
+    private suspend fun signInAgain(fresh: Boolean = false): Boolean = reSignIn.withLock {
+        if(!fresh && preferences.isLoggedIn.first()) return true // another call already did it
         val saved=credentials.getSavedCredentials() ?: return false
         preferences.setRegion(Region.EU.name)
         preferences.setStayLoggedIn30Days(true)
         val ok=repository.login(saved.username,saved.password) is Result.Success && preferences.isLoggedIn.first()
-        event(if(ok) "Hyundai ended the sign-in; signed in again automatically"
-            else "Hyundai ended the sign-in and signing in again didn't work",show=false)
+        event(when {
+            fresh && ok -> "Signed in afresh after no answer from Hyundai"
+            fresh -> "Signing in afresh after no answer from Hyundai didn't work"
+            ok -> "Hyundai ended the sign-in; signed in again automatically"
+            else -> "Hyundai ended the sign-in and signing in again didn't work"
+        },show=false)
         ok
     }
     suspend fun refresh(v: Vehicle, live: Boolean): VehicleStatusData? {
@@ -230,11 +237,30 @@ class QuickGraph(private val context: Context) {
                 // Without an odometer the drive check can't move on, so say so instead of failing silently.
                 if(live && !state.value.demo && result.data.totalMileage<=0)
                     event("Reading from the car had no odometer; drive check not updated",show=false)
-                lastFailure=""
+                lastFailure=""; lastNoAnswer=false
                 data
             }
             is Result.Error -> { noteFailure(result); null }
         }
+    }
+    /** The last failure got no answer at all (network, or a sign-in renewal that didn't complete). */
+    @Volatile private var lastNoAnswer = false
+    /**
+     * A live reading for a departure, which has only one chance. A reading that gets no answer is
+     * tried again after [NO_ANSWER_GAP_MS] (the phone's network may still be waking up), and then once
+     * more after signing in afresh with the saved details, since a renewal that went unanswered can
+     * leave a session that looks valid but isn't. Any other failure is final.
+     */
+    suspend fun refreshForDeparture(v: Vehicle): VehicleStatusData? {
+        refresh(v,true)?.let { return it }
+        for(attempt in 1..2) {
+            if(!lastNoAnswer || !state.value.loggedIn || state.value.demo) return null
+            event("No answer from Hyundai; trying again",show=false)
+            delay(NO_ANSWER_GAP_MS)
+            if(attempt==2 && !signInAgain(fresh=true)) return null
+            refresh(v,true)?.let { return it }
+        }
+        return null
     }
     /** Short, fixed reason for the most recent failed call ("" if the last call worked). */
     @Volatile var lastFailure: String = ""
@@ -247,6 +273,7 @@ class QuickGraph(private val context: Context) {
     suspend fun noteFailure(error: Result.Error) {
         val stillSignedIn = state.value.demo || runCatching { preferences.isLoggedIn.first() }.getOrDefault(true)
         lastFailure = failureReason(error.code, stillSignedIn)
+        lastNoAnswer = error.code==null && stillSignedIn
         if (!stillSignedIn) {
             update { it.copy(loggedIn=false) }
             Departures.reschedule(context,state.value)

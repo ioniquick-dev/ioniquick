@@ -94,11 +94,12 @@ class DepartureService : Service() {
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
         startForeground(7,Departures.precheckNotification(this))
         val wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"IoniqQuick:departure")
-        wake.acquire(240_000)
+        wake.acquire(360_000)
         scope.launch {
             val g=graph
             try {
-                withTimeout(210_000) {
+                // Room for a reading that gets no answer to be tried twice more (refreshForDeparture).
+                withTimeout(330_000) {
                     g.ready.await()
                     g.operations.lock()
                     try { runDue(g) } finally { g.operations.unlock() }
@@ -135,7 +136,7 @@ class DepartureService : Service() {
         if(running.size>1) g.event("Overlapping departures combined; earliest settings used")
         val v=s.vehicles.firstOrNull { it.vin==d.vehicleVin }
         if(v==null) { finish(g,"Skipped: scheduled vehicle unavailable"); return }
-        val status=g.refresh(v,true)
+        val status=g.refreshForDeparture(v)
         if(status==null) { finish(g,"Skipped: vehicle status check failed (${g.lastFailure})"); return }
         if(status.engineStatus) { finish(g,"Skipped: the car is in use"); return }
         val current=g.state.value
@@ -198,7 +199,7 @@ class DepartureService : Service() {
      */
     private suspend fun readMileageOnly(g: QuickGraph,d: Departure) {
         val v=g.state.value.vehicles.firstOrNull { it.vin==d.vehicleVin } ?: return
-        val ok=g.refresh(v,true)!=null
+        val ok=g.refreshForDeparture(v)!=null
         g.event(if(ok) "Skipped as requested · mileage read for the drive check"
             else "Skipped as requested · mileage couldn't be read (${g.lastFailure})",show=false)
     }
