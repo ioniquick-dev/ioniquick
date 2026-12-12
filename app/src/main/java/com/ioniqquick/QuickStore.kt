@@ -15,6 +15,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class QuickApp : Application() {
     val graph by lazy { QuickGraph(this) }
@@ -40,7 +44,13 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
     val checkDelaySeconds: Int = 8,
     val sentLimitsByVin: Map<String, SentLimits> = emptyMap(),
     /** The account's departures, set aside while demo mode is on so demo ones never mix with them. */
-    val setAside: List<Departure> = emptyList()) {
+    val setAside: List<Departure> = emptyList(),
+    /** Start of the current run of failed live readings, per car, while Hyundai itself was answering. */
+    val silentSinceByVin: Map<String, Long> = emptyMap(),
+    /** Set to the start of that run once the car's Bluelink connection is judged offline. */
+    val offlineSinceByVin: Map<String, Long> = emptyMap(),
+    /** Finished outages, newest first. Kept apart from [events], which only holds a few days. */
+    val outages: List<Outage> = emptyList()) {
     val vehicle: Vehicle? get() = vehicles.firstOrNull { it.vin == selected }
     /**
      * Charge limits from the latest status, or the last ones the car reported or accepted.
@@ -78,6 +88,40 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
 internal fun carClimateText(defrost: Boolean, wheel: Int, rear: Int): String =
     listOfNotNull("defrost".takeIf { defrost }, "wheel".takeIf { wheel > 0 }, "rear & mirrors".takeIf { rear > 0 })
         .joinToString(" · ").ifEmpty { "no defrost or heaters" }
+
+/** One spell with the car's Bluelink offline: first failed reading to first one that worked. */
+data class Outage(val from: Long, val to: Long)
+
+/** How long live readings must have been failing before the car's connection is suspected. */
+const val CAR_SILENT_MS = 10 * 60_000L
+/** After Hyundai itself didn't answer, wait this long before asking it again. */
+const val HYUNDAI_CHECK_GAP_MS = 60_000L
+const val RECONFIGURE_HINT = "In the car: Settings > Bluelink > Reconfigure."
+
+internal fun dueOfflineCheck(silentSince: Long?, offlineSince: Long?, now: Long): Boolean =
+    silentSince != null && offlineSince == null && now - silentSince >= CAR_SILENT_MS
+
+/** A refused sign-in says nothing about whether the car is reachable. */
+internal fun countsAsSilence(code: Int?): Boolean = code != 401 && code != 403
+
+/** [st] after a live reading worked: the silence is over, and a flagged outage is filed. */
+internal fun carAnswered(st: QuickState, vin: String, now: Long): QuickState {
+    val from = st.offlineSinceByVin[vin]
+    return st.copy(silentSinceByVin = st.silentSinceByVin - vin, offlineSinceByVin = st.offlineSinceByVin - vin,
+        outages = if (from == null) st.outages else (listOf(Outage(from, now)) + st.outages).take(200))
+}
+
+/** Outage dates for the diagnostics export, newest first; empty if there have been none. */
+internal fun outageLines(st: QuickState): List<String> =
+    st.offlineSinceByVin.values.sortedDescending().map { "${Instant.ofEpochMilli(it)} to now (still offline)" } +
+        st.outages.map { "${Instant.ofEpochMilli(it.from)} to ${Instant.ofEpochMilli(it.to)}" }
+
+/** "HH:mm" for a time today, otherwise with the date. */
+internal fun clock(at: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val time = Instant.ofEpochMilli(at).atZone(zone)
+    val today = time.toLocalDate() == Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return time.format(DateTimeFormatter.ofPattern(if (today) "HH:mm" else "d MMM HH:mm", Locale.UK))
+}
 
 const val CHECK_RETRIES = 3
 /** Wait before trying a departure's reading again after it got no answer. */
@@ -161,7 +205,8 @@ class QuickGraph(private val context: Context) {
             ready.await()
             if (!operations.tryLock()) return@launch
             busy.value=true
-            try { withTimeout(150_000) { block() } }
+            // Room for a command, its four readings and a check that Hyundai itself is answering.
+            try { withTimeout(210_000) { block() } }
             catch (_: TimeoutCancellationException) { event("Timed out; outcome may be unknown. Check status before retrying.") }
             catch (_: Exception) { event("Could not complete the request. Check connection and account.") }
             finally { busy.value=false; operations.unlock() }
@@ -238,11 +283,45 @@ class QuickGraph(private val context: Context) {
                 if(live && !state.value.demo && result.data.totalMileage<=0)
                     event("Reading from the car had no odometer; drive check not updated",show=false)
                 lastFailure=""; lastNoAnswer=false
+                if(live) liveAnswered(v)
                 data
             }
-            is Result.Error -> { noteFailure(result); null }
+            is Result.Error -> {
+                noteFailure(result)
+                if(live && countsAsSilence(result.code)) liveFailed(v)
+                null
+            }
         }
     }
+    @Volatile private var hyundaiSilentAt = 0L
+    /**
+     * A live reading failed. If Hyundai still serves its saved status, the car is the one not
+     * answering: note when that began, and once it has lasted [CAR_SILENT_MS] say its Bluelink
+     * connection has probably dropped. If Hyundai doesn't answer either, the phone's network or
+     * Hyundai is the problem, so nothing is held against the car. Reading the saved status never
+     * wakes the car, and bypasses refresh() so the shown status and lastFailure stay as they are.
+     */
+    private suspend fun liveFailed(v: Vehicle) {
+        val s=state.value; val now=System.currentTimeMillis()
+        if(s.demo || !s.loggedIn) return
+        val since=s.silentSinceByVin[v.vin]
+        if(since!=null && !dueOfflineCheck(since,s.offlineSinceByVin[v.vin],now)) return
+        if(now-hyundaiSilentAt in 0 until HYUNDAI_CHECK_GAP_MS) return
+        val saved=withSignIn { repository.getVehicleStatus(v.vin,forceRefresh=false,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator) }
+        if(saved !is Result.Success) { hyundaiSilentAt=System.currentTimeMillis(); return }
+        if(since==null) { update { it.copy(silentSinceByVin=it.silentSinceByVin+(v.vin to now)) }; return }
+        update { it.copy(offlineSinceByVin=it.offlineSinceByVin+(v.vin to since)) }
+        event("Hyundai is answering but the car hasn't since ${clock(since,now)}. Its Bluelink connection has probably dropped. $RECONFIGURE_HINT")
+    }
+    private suspend fun liveAnswered(v: Vehicle) {
+        val s=state.value; val now=System.currentTimeMillis()
+        if(v.vin !in s.silentSinceByVin && v.vin !in s.offlineSinceByVin) return
+        update { carAnswered(it,v.vin,now) }
+        s.offlineSinceByVin[v.vin]?.let { event("The car is answering again (Bluelink was down from ${clock(it,now)})",show=false) }
+    }
+    /** Added to failure messages while the car is judged offline; "" otherwise. */
+    fun offlineHint(v: Vehicle): String =
+        if(v.vin in state.value.offlineSinceByVin) " The car's Bluelink looks offline. $RECONFIGURE_HINT" else ""
     /** The last failure got no answer at all (network, or a sign-in renewal that didn't complete). */
     @Volatile private var lastNoAnswer = false
     /**
@@ -367,7 +446,7 @@ class QuickGraph(private val context: Context) {
         repository.takeLastEuropeCommand()
         if(result !is Result.Success) {
             if (result is Result.Error) noteFailure(result)
-            if (state.value.loggedIn) event("Didn't go through ($lastFailure). Check the car's status before trying again.")
+            if (state.value.loggedIn) event("Didn't go through ($lastFailure). Check the car's status before trying again.${offlineHint(v)}")
             ClimateTile.update(context)
             return
         }
@@ -385,7 +464,7 @@ class QuickGraph(private val context: Context) {
                 // Couldn't read the car: keep the best belief that the command worked.
                 if(action=="start") climateStarted(v,sentAt)
                 if(action=="stop") climateStopped(v)
-                event("${words.sent}, but the car couldn't be checked after $CHECK_RETRIES retries ($lastFailure). Refresh later to confirm.")
+                event("${words.sent}, but the car couldn't be checked after $CHECK_RETRIES retries ($lastFailure). Refresh later to confirm.${offlineHint(v)}")
             }
             shown==false -> {
                 if(action=="start") climateStopped(v)
@@ -406,7 +485,7 @@ class QuickGraph(private val context: Context) {
         repository.takeLastEuropeCommand()
         if(result !is Result.Success) {
             if(result is Result.Error) noteFailure(result)
-            if(state.value.loggedIn) event("Charge limit request failed ($lastFailure)")
+            if(state.value.loggedIn) event("Charge limit request failed ($lastFailure).${offlineHint(v)}")
             return
         }
         // Remember what Hyundai accepted, in case later saved statuses omit or lag the limits.
@@ -421,7 +500,7 @@ class QuickGraph(private val context: Context) {
         val carAc=data?.evStatus?.acChargeTarget; val carDc=data?.evStatus?.dcChargeTarget
         event(when {
             shown==true -> "Charge limits confirmed by the car: home $ac%, rapid $dc%"
-            data==null -> "Couldn't check the new limits with the car after $CHECK_RETRIES retries ($lastFailure). Refresh later to confirm."
+            data==null -> "Couldn't check the new limits with the car after $CHECK_RETRIES retries ($lastFailure). Refresh later to confirm.${offlineHint(v)}"
             carAc==null || carDc==null -> "The car didn't report its limits. Refresh later to confirm."
             else -> "The car still reports home $carAc%, rapid $carDc% after $CHECK_RETRIES retries"
         })

@@ -137,7 +137,7 @@ class DepartureService : Service() {
         val v=s.vehicles.firstOrNull { it.vin==d.vehicleVin }
         if(v==null) { finish(g,"Skipped: scheduled vehicle unavailable"); return }
         val status=g.refreshForDeparture(v)
-        if(status==null) { finish(g,"Skipped: vehicle status check failed (${g.lastFailure})"); return }
+        if(status==null) { finish(g,"Skipped: vehicle status check failed (${g.lastFailure}).${g.offlineHint(v)}"); return }
         if(status.engineStatus) { finish(g,"Skipped: the car is in use"); return }
         val current=g.state.value
         val eligibility=Policy.eligibility(d.days.isNotEmpty(),
@@ -181,7 +181,7 @@ class DepartureService : Service() {
         val result=try { g.start(v,climate) } finally { g.progress.value=null }
         if(result !is Result.Success) {
             if(result is Result.Error) g.noteFailure(result)
-            finish(g,"Scheduled climate failed (${g.lastFailure}); no automatic retry"); return
+            finish(g,"Scheduled climate failed (${g.lastFailure}); no automatic retry.${g.offlineHint(v)}"); return
         }
         // Same live check as a manual start: up to three readings of the car, then stop.
         val (data, shown)=g.checkWithCar(v) { if(it.climateReported) it.airCtrlOn else null }
@@ -189,7 +189,7 @@ class DepartureService : Service() {
         finish(g,when {
             shown==true -> "Scheduled climate is on"
             shown==false -> "Scheduled climate: the car still reports climate off after $CHECK_RETRIES checks; no automatic restart"
-            data==null -> "Scheduled climate sent; the car couldn't be checked (${g.lastFailure})"
+            data==null -> "Scheduled climate sent; the car couldn't be checked (${g.lastFailure}).${g.offlineHint(v)}"
             else -> "Scheduled climate sent; the car didn't report its climate"
         })
     }

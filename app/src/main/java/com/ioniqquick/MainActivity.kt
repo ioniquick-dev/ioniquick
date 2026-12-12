@@ -167,7 +167,7 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
             progress.value = Progress.Reading(0)
             val ok = try { refresh(v, true) != null } finally { progress.value = null }
             if (ok) event("Status updated from the car")
-            else if (state.value.loggedIn) event("Couldn't reach the car ($lastFailure)")
+            else if (state.value.loggedIn) event("Couldn't reach the car ($lastFailure).${offlineHint(v)}")
         } }, enabled = !busy && s.vehicle != null) { Text("Refresh") }
     }
 }
@@ -587,7 +587,7 @@ private class Toggleable(val label: String, val on: Boolean, val enabled: Boolea
     }
     Section("Activity") {
         s.events.take(8).forEach { Text("${whenAt(it.at)} · ${it.text}", color = muted, fontSize = 12.sp) }
-        OutlinedButton(onClick = { export(context, s.events) }) { Text("Export diagnostics") }
+        OutlinedButton(onClick = { export(context, s) }) { Text("Export diagnostics") }
     }
     Section("About") {
         Text("${stringResource(R.string.app_name)} ${BuildConfig.VERSION_NAME}", fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -614,6 +614,7 @@ private val HowItWorks = listOf(
     "Failed or uncertain commands are never retried automatically, and a missed departure is never started late.",
     "Repeating departures need evidence of a recent drive: the odometer must have gone up since an earlier reading, or you confirm a drive yourself.",
     "A drive counts as recent if it was within your 24 or 36 hours, or since that departure's previous scheduled time. So a weekday departure still runs on Monday after a weekend at home.",
+    "If Hyundai answers but the car doesn't for 10 minutes or more, its Bluelink connection has probably dropped. $RECONFIGURE_HINT Export diagnostics lists the dates.",
     "The 12V percentage is the charge Hyundai reports, not the battery's health.",
     "Phone departures don't change the car's own departure schedules. Turn those off if they overlap.",
     "Departures can't run if the phone is offline or the app has been force-stopped, or if alarm permission or Hyundai's service is unavailable.",
@@ -748,11 +749,14 @@ private fun ago(at: Long, now: Long): String {
     }
 }
 
-private fun export(context: android.content.Context, events: List<Event>) {
+private fun export(context: android.content.Context, s: QuickState) {
     val dir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
     val file = File(dir, "ioniquick-diagnostics.txt")
+    val outages = outageLines(s)
     file.writeText("${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME} — operational history\n" +
-        events.joinToString("\n") { "${Instant.ofEpochMilli(it.at)} ${it.text}" })
+        (if (outages.isEmpty()) "" else "Car's Bluelink offline (times first noticed by this app)\n" +
+            outages.joinToString("\n", postfix = "\n\n")) +
+        s.events.joinToString("\n") { "${Instant.ofEpochMilli(it.at)} ${it.text}" })
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
         .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Export diagnostics"))

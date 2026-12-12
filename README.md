@@ -42,6 +42,9 @@ Known quirks of Hyundai's European service, seen on the car:
   retry a few seconds later works, and the app retries automatically after commands.
 - Hyundai's saved status lags behind the car and sometimes leaves out charge limits or the
   charging section. The app keeps the last known values and checks with the car after changes.
+- The car's Bluelink connection sometimes drops while Hyundai keeps serving its saved status.
+  Readings and commands then fail until you use Settings > Bluelink > Reconfigure in the car.
+  The app says so after 10 minutes without an answer, and Export diagnostics lists the dates.
 - Remote climate always runs for 15 minutes on this car.
 - A start sent while climate is already running changes its temperature and defrost, but not
   the heated wheel, rear window or mirrors, and doesn't restart the 15 minutes. So the app
