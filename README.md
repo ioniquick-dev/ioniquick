@@ -33,6 +33,7 @@ No other models, regions or phones have been tried.
 | Rear window & mirror heating | ⏳ Not yet confirmed on the car |
 | Lock / unlock | ⏳ Not yet confirmed on the car |
 | Scheduled departures (alarm, checks, start) | ⏳ Not yet confirmed on the car |
+| Daily connection check | ⏳ Not yet confirmed on the car |
 | Quick Settings tile | ⏳ Not yet confirmed on the phone |
 | Automatic sign-in renewal | ⏳ Not yet confirmed (needs a session more than an hour old) |
 | Everything above in demo mode (emulator) | ✅ Tested |
@@ -65,8 +66,12 @@ Known quirks of Hyundai's European service, seen on the car:
   A skipped departure still reads the mileage, without starting climate.
   It never catches up on a missed departure and never retries automatically.
 - **Charging:** battery, range, plug and charging state, finish estimate, start/stop and charge limits.
-- **Polling:** none in the background. The car is read when you tap Refresh, after a command,
-  and once before each departure.
+- **Daily connection check:** at 20:00 by default, reads the car once if it hasn't answered in
+  the last 12 hours. If it doesn't answer, the app tries again 15 minutes later, then notifies you
+  that its Bluelink connection may have dropped. On while a departure is set; change the time or
+  turn it off in Settings.
+- **Polling:** none beyond that. The car is read when you tap Refresh, after a command and
+  before each departure.
 
 ## Install
 

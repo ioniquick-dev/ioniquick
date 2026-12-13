@@ -567,6 +567,24 @@ private class Toggleable(val label: String, val on: Boolean, val enabled: Boolea
         Toggle("Also check the 12V battery", s.checkAux) { value -> g.scope.launch { g.update { it.copy(checkAux = value) } } }
         if (s.checkAux) ChipRow(listOf(40, 50, 60, 70), s.minimumAux, { "$it%" }) { v -> g.scope.launch { g.update { it.copy(minimumAux = v) } } }
     }
+    Section("Daily connection check") {
+        val on = contactCheckOn(s)
+        fun save(change: (QuickState) -> QuickState) {
+            g.scope.launch { g.update { change(it).copy(contactRetryAt = 0) }; Departures.reschedule(context, g.state.value) }
+        }
+        Toggle("Check the car can be reached", on) { value ->
+            save { it.copy(contactCheck = value) }
+            if (value && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
+        }
+        if (on) OutlinedButton(onClick = {
+            TimePickerDialog(context, { _, h, m -> save { it.copy(contactCheckMinute = h * 60 + m) } }, s.contactCheckMinute / 60, s.contactCheckMinute % 60, true).show()
+        }) { Text("Every day at ${clock(s.contactCheckMinute)}") }
+        if (on && !remember(resumeTick) { Departures.allowed(context) })
+            Text("This can't run until alarms are allowed for the app in Android's settings.", color = amber, fontSize = 13.sp)
+        Text("Reads the car once a day, unless it has answered in the last 12 hours, and notifies you if it can't be reached. " +
+            "Each reading wakes the car briefly. Until you change it, this is on only while a departure is set.", color = muted, fontSize = 12.sp)
+    }
     Section("Quick Settings tile") {
         Text("Start or stop climate without opening the app: swipe down twice, tap the pencil, and drag Climate into your tiles. " +
             "It asks you to unlock the phone first.", fontSize = 14.sp)
@@ -609,12 +627,13 @@ private class Toggleable(val label: String, val on: Boolean, val enabled: Boolea
 private val HowItWorks = listOf(
     "The app talks to Hyundai directly. Your sign-in is stored encrypted on this phone, and passwords and tokens are never logged.",
     "Opening the app never wakes the car. Status comes from Hyundai's last saved copy until you tap Refresh.",
-    "Each scheduled departure makes one status request, two minutes before climate is due to start. There is no background polling.",
+    "Each scheduled departure makes one status request, two minutes before climate is due to start. If one gets no answer, it is tried up to twice more.",
     "\"Sent to the car\" means Hyundai accepted the request. It doesn't prove the car carried it out.",
     "Failed or uncertain commands are never retried automatically, and a missed departure is never started late.",
     "Repeating departures need evidence of a recent drive: the odometer must have gone up since an earlier reading, or you confirm a drive yourself.",
     "A drive counts as recent if it was within your 24 or 36 hours, or since that departure's previous scheduled time. So a weekday departure still runs on Monday after a weekend at home.",
     "If Hyundai answers but the car doesn't for 10 minutes or more, its Bluelink connection has probably dropped. $RECONFIGURE_HINT Export diagnostics lists the dates.",
+    "The daily connection check reads the car once, skipping days it has already answered in the last 12 hours. If that fails it tries again 15 minutes later, and notifies you once per outage. A connection that drops after the check won't be noticed until the next one.",
     "The 12V percentage is the charge Hyundai reports, not the battery's health.",
     "Phone departures don't change the car's own departure schedules. Turn those off if they overlap.",
     "Departures can't run if the phone is offline or the app has been force-stopped, or if alarm permission or Hyundai's service is unavailable.",

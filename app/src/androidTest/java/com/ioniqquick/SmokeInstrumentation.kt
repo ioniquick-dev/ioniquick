@@ -51,7 +51,20 @@ class SmokeInstrumentation : Instrumentation() {
                 check(g.state.value.events.count {it.at>=since && it.text=="Scheduled climate is on"}==1) {"Duplicate start"}
                 g.command("stop")
                 g.removeDeparture(d.id)
-                results.putString("result","PASS: demo start/stop, charge limits, encrypted restore, actual alarm/service departure, duplicate prevention")
+                val soon=Instant.now().truncatedTo(ChronoUnit.MINUTES).plus(2,ChronoUnit.MINUTES).atZone(ZoneId.systemDefault())
+                val checkSince=System.currentTimeMillis()
+                g.update { it.copy(contactCheck=true,contactCheckMinute=soon.hour*60+soon.minute,contactClaimedAt=0,contactRetryAt=0,answeredAtByVin=emptyMap()) }
+                Departures.reschedule(targetContext,g.state.value)
+                sendStatus(1,Bundle().apply {putString("stage","Waiting for the daily connection check's alarm")})
+                withTimeout(180_000) {
+                    while(g.state.value.events.none { it.at>=checkSince && it.text=="Daily check: the car answered" }) delay(1000)
+                }
+                check(g.state.value.answeredAtByVin.isNotEmpty() && g.state.value.contactRetryAt==0L) { "Daily check not recorded" }
+                // Left showing, so its wording can be checked on screen.
+                ContactCheck.notify(targetContext,g.state.value.selected,contactText(g.state.value,g.state.value.selected,System.currentTimeMillis()))
+                g.update { it.copy(contactCheck=null) }
+                Departures.reschedule(targetContext,g.state.value)
+                results.putString("result","PASS: demo start/stop, charge limits, encrypted restore, actual alarm/service departure, duplicate prevention, daily connection check")
             }
             finish(Activity.RESULT_OK,results)
         } catch (e:Throwable) {

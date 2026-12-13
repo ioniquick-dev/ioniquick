@@ -16,6 +16,7 @@ object Departures {
     private fun pending(context: Context): PendingIntent = PendingIntent.getBroadcast(context,1,
         Intent(context,DepartureReceiver::class.java).setAction("com.ioniqquick.DEPARTURE"),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     fun reschedule(context: Context,s: QuickState) {
+        ContactCheck.schedule(context,s)
         val alarms=context.getSystemService(AlarmManager::class.java)
         alarms.cancel(pending(context))
         if(s.paused || !s.loggedIn || !allowed(context)) return

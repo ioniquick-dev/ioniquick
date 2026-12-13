@@ -50,7 +50,16 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
     /** Set to the start of that run once the car's Bluelink connection is judged offline. */
     val offlineSinceByVin: Map<String, Long> = emptyMap(),
     /** Finished outages, newest first. Kept apart from [events], which only holds a few days. */
-    val outages: List<Outage> = emptyList()) {
+    val outages: List<Outage> = emptyList(),
+    /** Daily connection check: null until the user chooses, meaning on while a departure is set. */
+    val contactCheck: Boolean? = null,
+    val contactCheckMinute: Int = 20 * 60,
+    /** When the last check started; its pending retry (0 if none) and which try it was. */
+    val contactClaimedAt: Long = 0, val contactRetryAt: Long = 0, val contactTry: Int = 0,
+    /** Last live reading that worked, per car. */
+    val answeredAtByVin: Map<String, Long> = emptyMap(),
+    /** When the daily check warned about the current outage, so it warns once. */
+    val offlineNotifiedByVin: Map<String, Long> = emptyMap()) {
     val vehicle: Vehicle? get() = vehicles.firstOrNull { it.vin == selected }
     /**
      * Charge limits from the latest status, or the last ones the car reported or accepted.
@@ -108,6 +117,7 @@ internal fun countsAsSilence(code: Int?): Boolean = code != 401 && code != 403
 internal fun carAnswered(st: QuickState, vin: String, now: Long): QuickState {
     val from = st.offlineSinceByVin[vin]
     return st.copy(silentSinceByVin = st.silentSinceByVin - vin, offlineSinceByVin = st.offlineSinceByVin - vin,
+        offlineNotifiedByVin = st.offlineNotifiedByVin - vin, answeredAtByVin = st.answeredAtByVin + (vin to now),
         outages = if (from == null) st.outages else (listOf(Outage(from, now)) + st.outages).take(200))
 }
 
@@ -307,18 +317,20 @@ class QuickGraph(private val context: Context) {
         val since=s.silentSinceByVin[v.vin]
         if(since!=null && !dueOfflineCheck(since,s.offlineSinceByVin[v.vin],now)) return
         if(now-hyundaiSilentAt in 0 until HYUNDAI_CHECK_GAP_MS) return
-        val saved=withSignIn { repository.getVehicleStatus(v.vin,forceRefresh=false,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator) }
-        if(saved !is Result.Success) { hyundaiSilentAt=System.currentTimeMillis(); return }
+        if(!hyundaiAnswers(v)) { hyundaiSilentAt=System.currentTimeMillis(); return }
         if(since==null) { update { it.copy(silentSinceByVin=it.silentSinceByVin+(v.vin to now)) }; return }
         update { it.copy(offlineSinceByVin=it.offlineSinceByVin+(v.vin to since)) }
         event("Hyundai is answering but the car hasn't since ${clock(since,now)}. Its Bluelink connection has probably dropped. $RECONFIGURE_HINT")
     }
     private suspend fun liveAnswered(v: Vehicle) {
         val s=state.value; val now=System.currentTimeMillis()
-        if(v.vin !in s.silentSinceByVin && v.vin !in s.offlineSinceByVin) return
         update { carAnswered(it,v.vin,now) }
+        ContactCheck.clear(context,v.vin)
         s.offlineSinceByVin[v.vin]?.let { event("The car is answering again (Bluelink was down from ${clock(it,now)})",show=false) }
     }
+    /** Whether Hyundai serves its saved status right now. Never wakes the car or changes what's shown. */
+    suspend fun hyundaiAnswers(v: Vehicle): Boolean =
+        withSignIn { repository.getVehicleStatus(v.vin,forceRefresh=false,registrationId=v.regId,generation=v.generation,brandIndicator=v.brandIndicator) } is Result.Success
     /** Added to failure messages while the car is judged offline; "" otherwise. */
     fun offlineHint(v: Vehicle): String =
         if(v.vin in state.value.offlineSinceByVin) " The car's Bluelink looks offline. $RECONFIGURE_HINT" else ""
@@ -540,7 +552,7 @@ internal fun signedIn(st: QuickState, vins: Set<String>, demo: Boolean): QuickSt
  */
 internal fun signedOut(st: QuickState): QuickState =
     st.copy(departures=if(st.demo) st.setAside else st.departures,setAside=emptyList(),
-        vehicles=emptyList(),selected="",snapshot=null,loggedIn=false,demo=false,climateFinishByVin=emptyMap())
+        vehicles=emptyList(),selected="",snapshot=null,loggedIn=false,demo=false,climateFinishByVin=emptyMap(),contactRetryAt=0)
 
 /** Fixed wording only, so the activity log can tell failures apart without storing server text. */
 internal fun failureReason(code: Int?, stillSignedIn: Boolean): String = when {
