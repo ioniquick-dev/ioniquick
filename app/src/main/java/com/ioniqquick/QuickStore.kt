@@ -518,7 +518,12 @@ class QuickGraph(private val context: Context) {
         })
     }
     suspend fun saveDeparture(d: Departure) {
-        update { s -> s.copy(departures=s.departures.filterNot { it.id==d.id }+d) }
+        // The claim belongs to the departure service. An editor opened before the check holds an
+        // older claim, and saving it must not wipe the one for the run under way.
+        update { s ->
+            val claim=s.departures.firstOrNull { it.id==d.id }?.lastClaim ?: 0L
+            s.copy(departures=s.departures.filterNot { it.id==d.id }+d.copy(lastClaim=maxOf(claim,d.lastClaim)))
+        }
         Departures.reschedule(context,state.value)
         event("Departure saved", show=false)
     }

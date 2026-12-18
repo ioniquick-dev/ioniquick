@@ -148,13 +148,15 @@ class DepartureService : Service() {
             if(current.checkAux) current.minimumAux else null,System.currentTimeMillis(),
             Policy.previous(d,o)?.checkAt ?: 0)
         if(eligibility!=null) { finish(g,eligibility); return }
-        val climate=d.climate
         delay((o.startAt-System.currentTimeMillis()).coerceAtLeast(0))
         if(System.currentTimeMillis()>=o.readyAt) { finish(g,"Skipped: departure time has passed"); return }
         val latest=g.state.value.departures.firstOrNull {it.id==d.id}
-        if(g.state.value.paused || latest==null || !latest.enabled || latest.copy(lastClaim=d.lastClaim)!=d) {
-            finish(g,"Skipped: departure changed or disabled"); return
+        // Edits during the check (e.g. temperature) don't cancel the run. Only a change of time, day,
+        // car, a skip or disabling does, and the new time is then scheduled as usual.
+        if(g.state.value.paused || !Policy.stillRuns(latest,d,o)) {
+            finish(g,"Skipped: departure time changed, skipped or disabled"); return
         }
+        val climate=latest!!.climate
         // A start while climate is already running doesn't restart the car's timer (it only changes
         // temperature and defrost), so that climate would end early. Stop it and start again for the
         // full run with this departure's settings. Exception: plugged in and not started by this app,

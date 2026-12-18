@@ -91,4 +91,26 @@ class PolicyTest {
         assertEquals(LocalDate.of(2026, 12, 8), Policy.autoDate(8 * 60, ms("2026-12-07T12:00:00Z"), zone))
     @Test fun timeTooSoonForClimateIsTomorrow() =
         assertEquals(LocalDate.of(2026, 12, 8), Policy.autoDate(12 * 60 + 5, ms("2026-12-07T12:00:00Z"), zone))
+    // 17 Dec 2026: temperature edited between the 07:13 check and the 07:15 start; the run was dropped.
+    @Test fun climateEditDuringCheckStillRuns() {
+        val d=Departure(days=setOf(4),minute=450,climate=Climate(temperature=21.0),vehicleVin="V")
+        val o=Policy.next(d,ms("2026-12-16T20:00:00Z"),zone)!!
+        assertTrue(Policy.stillRuns(d.copy(climate=Climate(temperature=23.0),name="Work"),d,o,zone))
+    }
+    @Test fun timeOrDayChangeDuringCheckStops() {
+        val d=Departure(days=setOf(4),minute=450,vehicleVin="V")
+        val o=Policy.next(d,ms("2026-12-16T20:00:00Z"),zone)!!
+        assertFalse(Policy.stillRuns(d.copy(minute=480),d,o,zone))
+        assertFalse(Policy.stillRuns(d.copy(days=setOf(5)),d,o,zone))
+        assertFalse(Policy.stillRuns(d.copy(enabled=false),d,o,zone))
+        assertFalse(Policy.stillRuns(d.copy(skipReadyAt=o.readyAt),d,o,zone))
+        assertFalse(Policy.stillRuns(null,d,o,zone))
+        assertTrue(Policy.stillRuns(d.copy(days=setOf(4,5)),d,o,zone))
+    }
+    @Test fun oneOffEditKeepsRunOnlyOnSameDate() {
+        val d=Departure(date="2026-12-17",minute=450)
+        val o=Policy.next(d,ms("2026-12-16T20:00:00Z"),zone)!!
+        assertTrue(Policy.stillRuns(d.copy(climate=Climate(temperature=24.0)),d,o,zone))
+        assertFalse(Policy.stillRuns(d.copy(date="2026-12-18"),d,o,zone))
+    }
 }

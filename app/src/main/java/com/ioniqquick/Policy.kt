@@ -67,6 +67,14 @@ object Policy {
         if (!d.enabled) null
         else occurrences(d, now, zone).firstOrNull { it.checkAt > now && (includeSkipped || it.readyAt != d.skipReadyAt) && it.readyAt > d.lastClaim }
     /**
+     * Whether [o] is still a run of [latest] after edits made since the check began. Only the timing,
+     * the car, enabled and a skip of this occurrence matter. Climate settings and the name can change
+     * freely: the start uses the latest climate settings.
+     */
+    fun stillRuns(latest: Departure?, claimed: Departure, o: Occurrence, zone: ZoneId = ZoneId.systemDefault()): Boolean =
+        latest != null && latest.enabled && latest.vehicleVin == claimed.vehicleVin && latest.skipReadyAt != o.readyAt &&
+            occurrences(latest, o.checkAt, zone).any { it.readyAt == o.readyAt }
+    /**
      * The occurrence being run right now: the departure service has claimed it (its check has started)
      * and its ready-by time hasn't passed. Only a claim counts, so a missed alarm never shows as under way.
      */
