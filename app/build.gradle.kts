@@ -11,8 +11,8 @@ android {
         applicationId = "com.ioniqquick"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "0.9.0-rc20"
+        versionCode = 43
+        versionName = "0.9.0-rc21"
         testInstrumentationRunner = "com.ioniqquick.SmokeInstrumentation"
     }
     // Release signing details live outside the repository and are never committed.
