@@ -164,7 +164,7 @@ private enum class Tab(val title: String) { Climate("Climate"), Departures("Depa
         }
         TextButton(onClick = { g.launch {
             val v = state.value.vehicle ?: return@launch
-            progress.value = Progress.Reading(0)
+            progress.value = Progress.Reading(0, sent = false)
             val ok = try { refresh(v, true) != null } finally { progress.value = null }
             if (ok) event("Status updated from the car")
             else if (state.value.loggedIn) event("Couldn't reach the car ($lastFailure).${offlineHint(v)}")

@@ -145,8 +145,8 @@ sealed interface Progress {
     data object Sending : Progress
     /** Waiting before reading the car; [retry] 0 is the first reading, [busy] if the last reading was refused. */
     data class Waiting(val until: Long, val retry: Int, val busy: Boolean) : Progress
-    /** Reading the car now. */
-    data class Reading(val retry: Int) : Progress
+    /** Reading the car now; [sent] once a command has gone, so the label says the command is already on its way. */
+    data class Reading(val retry: Int, val sent: Boolean) : Progress
 
     /** Full line for the climate card and charging tab, with a countdown while waiting. */
     fun text(now: Long): String = when (this) {
@@ -154,18 +154,26 @@ sealed interface Progress {
         is Waiting -> {
             val secs = ((until - now + 999) / 1000).coerceAtLeast(0)
             when {
-                retry == 0 -> "Sent · reading the car in $secs s…"
+                retry == 0 -> "Command sent · checking status in $secs s…"
                 busy -> "Car busy · retry $retry of $CHECK_RETRIES in $secs s…"
                 else -> "No change yet · retry $retry of $CHECK_RETRIES in $secs s…"
             }
         }
-        is Reading -> if (retry == 0) "Reading the car…" else "Reading the car · retry $retry of $CHECK_RETRIES…"
+        is Reading -> when {
+            !sent -> "Checking status…"
+            retry == 0 -> "Command sent · checking status…"
+            else -> "Command sent · checking status · retry $retry of $CHECK_RETRIES…"
+        }
     }
     /** Short label for buttons and the Quick Settings tile. */
     val short: String get() = when (this) {
         Sending -> "Sending…"
-        is Waiting -> if (retry == 0) "Sent · waiting…" else "Retry $retry of $CHECK_RETRIES…"
-        is Reading -> "Reading the car…"
+        is Waiting -> if (retry == 0) "Sent · waiting…" else "Sent · retry $retry of $CHECK_RETRIES…"
+        is Reading -> when {
+            !sent -> "Checking status…"
+            retry == 0 -> "Sent · checking status…"
+            else -> "Sent · retry $retry of $CHECK_RETRIES…"
+        }
     }
 }
 private const val RETRY_GAP_MS = 5_000L
@@ -419,7 +427,7 @@ class QuickGraph(private val context: Context) {
                 progress.value=Progress.Waiting(System.currentTimeMillis()+wait,attempt,busyLast)
                 ClimateTile.update(context)
                 delay(wait)
-                progress.value=Progress.Reading(attempt)
+                progress.value=Progress.Reading(attempt,sent=true)
                 ClimateTile.update(context)
                 val data=refresh(v,true)
                 if(!state.value.loggedIn) return last to verdict
@@ -436,7 +444,7 @@ class QuickGraph(private val context: Context) {
         // schedule) changes its temperature and defrost but not its heaters or its end time. So read
         // the car first and leave climate started elsewhere alone. If the reading fails, start anyway.
         if(action=="start") {
-            progress.value=Progress.Reading(0); ClimateTile.update(context)
+            progress.value=Progress.Reading(0,sent=false); ClimateTile.update(context)
             val before=try { refresh(v,true) } finally { progress.value=null }
             if(!state.value.loggedIn) return
             if(before!=null && before.climateReported && before.airCtrlOn) {
