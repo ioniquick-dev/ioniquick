@@ -77,7 +77,13 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
     } ?: chargeLimitsByVin[selected]
     /** Finish time this app expects for climate it started, if still in the future. */
     fun climateFinish(now: Long): Long? = climateFinishByVin[selected]?.takeIf { it > now }
-    /** Best local belief, without asking the car: our own accepted start, or a recent "on" report. */
+    /**
+     * The shown reading was taken during a climate run this app timed, and that run has since ended.
+     * Its "on" says nothing about now. A reading within a minute of the end counts as part of the
+     * run, as the car can take a few seconds to switch off; any later one is believed as usual.
+     */
+    private fun readingFromEndedRun(now: Long): Boolean = climateFinishByVin[selected]?.let {
+        it <= now && receivedAt < it + CLIMATE_END_GRACE_MS } ?: false
     /**
      * The car reported itself switched on (Ready) in a reading from the last 30 minutes.
      * Hyundai refuses remote climate then, and its climate is controlled from inside the car.
@@ -85,13 +91,17 @@ data class QuickState(val vehicles: List<Vehicle> = emptyList(), val selected: S
      * as the car may report itself "on" during remote climate; that must never block Stop.
      */
     fun carInUse(now: Long): Boolean = snapshot?.engineStatus == true && now - receivedAt < 30 * 60_000L &&
-        (snapshot.evStatus?.batteryPlugin ?: 0) == 0 && climateFinish(now) == null
+        (snapshot.evStatus?.batteryPlugin ?: 0) == 0 && climateFinish(now) == null && !readingFromEndedRun(now)
+    /** Best local belief, without asking the car: our own accepted start, or a recent "on" report. */
     fun climateRunning(now: Long): Boolean = climateFinish(now) != null ||
-        (snapshot?.climateReported == true && snapshot.airCtrlOn && now - receivedAt < 30 * 60_000L)
+        (snapshot?.climateReported == true && snapshot.airCtrlOn && now - receivedAt < 30 * 60_000L && !readingFromEndedRun(now))
     /** What the car itself last reported running, e.g. "defrost · wheel"; null unless it reported climate on. */
-    fun carClimate(now: Long): String? = snapshot?.takeIf { it.climateReported && it.airCtrlOn && now - receivedAt < 30 * 60_000L }
+    fun carClimate(now: Long): String? = snapshot?.takeIf { it.climateReported && it.airCtrlOn && now - receivedAt < 30 * 60_000L && !readingFromEndedRun(now) }
         ?.let { carClimateText(it.defrost, it.steerWheelHeat, it.sideBackWindowHeat) }
 }
+
+/** How long after a timed run ends a reading of "on" is still put down to that run. */
+private const val CLIMATE_END_GRACE_MS = 60_000L
 
 /** The extras the car reports on, for showing beside the climate state. */
 internal fun carClimateText(defrost: Boolean, wheel: Int, rear: Int): String =

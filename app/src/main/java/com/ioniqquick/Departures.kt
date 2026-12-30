@@ -259,6 +259,7 @@ class ClimateEndReceiver : BroadcastReceiver() {
                 g.ready.await()
                 val now=System.currentTimeMillis()
                 ClimateEnd.message(g.state.value,now)?.let { ClimateEnd.notify(context,it) }
+                ClimateTile.update(context) // so an open Quick Settings shade stops saying "On"
                 ClimateEnd.schedule(context,g.state.value) // another car's climate may finish later
             } finally { pending.finish() }
         }
